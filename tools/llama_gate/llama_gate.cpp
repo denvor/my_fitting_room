@@ -238,6 +238,10 @@ int main() {
         }
         if (bad) { ::close(fd); continue; }
 
+        // 单次编码耗时：从"图与 prompt 都收完"到"结果发完"，含 tokenize、建 context、逐 chunk 解算。
+        // 测量里的「编码段」就是它 —— 拿端到端减采样段会受 GPU 热态影响（§28.4：同样 1K 采样段能差 10 秒）。
+        const auto t_req = std::chrono::steady_clock::now();
+
         // --- 解算 ---
         mtmd_input_text itext;
         itext.text = prompt.c_str();
@@ -414,8 +418,8 @@ int main() {
                 (void) write_exact(fd, sb, 4);
             }
             if (!out_rows.empty()) (void) write_exact(fd, out_rows.data(), out_rows.size() * sizeof(float));
-            std::printf("解完：%zu chunk、全序列 %zu 行 → 留 %zu 行（slots %zu 个）\n",
-                        n_chunks, total_rows, kept.rows.size(), kept.slots.size());
+            std::printf("解完：%zu chunk、全序列 %zu 行 → 留 %zu 行（slots %zu 个）· 本次编码 %lld ms\n",
+                        n_chunks, total_rows, kept.rows.size(), kept.slots.size(), ms_since(t_req));
         }
 
         mtmd_input_chunks_free(chunks);
