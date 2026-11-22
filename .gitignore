@@ -8,3 +8,4 @@ data/
 .playwright-mcp/
 __pycache__/
 tools/llama_gate/bin/
+bench/out/
