@@ -24,20 +24,43 @@ import math
 import os
 import sys
 
-def _find_core_so():
-    """核心 .so 的位置。
+def _core_candidates(here: str):
+    """核心 .so 与库目录的可能位置，按部署形态排。
 
-    节点是通过**符号链接**链进 ComfyUI 的 custom_nodes 的（不复制 —— 复制会漂移，§29 栽过），
-    所以 `__file__` 拿到的是 ComfyUI 那侧的路径，`../tools/...` 指到 ComfyUI 里去，找不到。
-    先按真实路径解出来，再退回仓库根。
+    两种形态（实测过）：
+      · **自包含包**：节点在 `custom_nodes/qwen_inproc/`，核心与库就在它**同级**
+        的 `tools/llama_gate/{bin,lib}/` —— 拷一个目录到另一台机就能用。
+      · **仓库直跑**：节点在 `<repo>/comfy_nodes/`，核心在 `<repo>/tools/llama_gate/bin/`。
     """
-    here = os.path.dirname(os.path.realpath(__file__))
-    for cand in (os.path.join(here, "..", "tools", "llama_gate", "bin", "llama-gate-core.so"),
-                 os.path.join(os.path.dirname(here), "tools", "llama_gate", "bin", "llama-gate-core.so")):
-        if os.path.exists(cand):
-            return os.path.normpath(cand)
-    # 都不在：回第一条，让报错里显示的是个能看懂的路径
-    return os.path.normpath(os.path.join(here, "..", "tools", "llama_gate", "bin", "llama-gate-core.so"))
+    return (
+        # 自包含包：__init__.py 就在包根
+        (os.path.join(here, "tools", "llama_gate", "bin", "llama-gate-core.so"),
+         os.path.join(here, "tools", "llama_gate", "lib")),
+        # 仓库直跑：节点在 comfy_nodes/ 下，包在仓库根
+        (os.path.join(here, "..", "tools", "llama_gate", "bin", "llama-gate-core.so"),
+         os.path.join(here, "..", "tools", "llama_gate", "lib")),
+    )
+
+
+def _find_core_so():
+    here = os.path.dirname(os.path.abspath(__file__))
+    for core, _ in _core_candidates(here):
+        core = os.path.normpath(core)
+        # 先折叠 `..` 再判断：不折叠时 `os.path.exists` 会逐段解析，
+        # 中间那一段不存在（如 comfy_nodes/..）就断链判 False（实测踩到）
+        if os.path.exists(core):
+            return core
+    # 都不在：回第一条（自包含形态），让报错里指的是"该有却没有"的那个位置
+    return os.path.normpath(_core_candidates(here)[0][0])
+
+
+def _find_lib_dir() -> str:
+    here = os.path.dirname(os.path.abspath(__file__))
+    for _, lib in _core_candidates(here):
+        lib = os.path.normpath(lib)      # 同 _find_core_so：先折叠再判断
+        if os.path.isdir(lib):
+            return lib
+    return os.path.normpath(_core_candidates(here)[0][1])
 
 
 # 进程内核心常驻时占的显存（实测 11.87 GB 峰值；报这个数给 ComfyUI 的账本用）。
@@ -69,13 +92,16 @@ def _core_so():
 
 
 def lib_dir() -> str:
-    """库目录：图里指定 > 核心模块自己探。"""
+    """库目录：图里指定 > 按节点位置探（自包含包形态）> 核心模块自己探。"""
     if _OVERRIDE.get("lib"):
         return _OVERRIDE["lib"]
+    d = _find_lib_dir()
+    if os.path.isdir(d):
+        return d
     from tools.llama_gate import llama_core
 
-    d = llama_core.lib_dir()
-    return str(d) if d is not None else ""
+    got = llama_core.lib_dir()
+    return str(got) if got is not None else ""
 
 
 def inproc_available() -> bool:

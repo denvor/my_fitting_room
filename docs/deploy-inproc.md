@@ -15,27 +15,26 @@ tools/llama_gate/build.sh          # 先编出核心（首次，几十分钟）
 python tools/llama_gate/make_bundle.py /tmp/inproc-bundle
 ```
 
-包约 **91 MB**，内容：
+包约 **91 MB**。**整个 `qwen_inproc/` 目录拷进 ComfyUI 的 `custom_nodes/` 就完事**：
 
 ```
 inproc-bundle/
-├── check.py                       自检（拷过去先跑这个）
-├── install.py                     一键装进 ComfyUI（幂等，顺带清 pyc）
-├── README.md                      装法
-├── custom_nodes/
-│   └── qwen_inproc/__init__.py    节点（ComfyUI 认的子目录形态）
-└── tools/llama_gate/
-    ├── llama_core.py              核心的 Python 封装
-    ├── keep_rows.py               切行规则
-    ├── prompt_build.py            媒体标记拼接
-    ├── gate_client.py             被 llama_core 借 check_rows 用
-    ├── bin/llama-gate-core.so     核心
-    └── lib/                       llama.cpp 的六个库（含符号链接）
+├── check.py                      自检（拷之前先跑）
+├── README.md                     装法
+└── qwen_inproc/                  ← 整个拷成 ComfyUI/custom_nodes/qwen_inproc
+    ├── __init__.py               节点
+    └── tools/llama_gate/
+        ├── llama_core.py         核心的 Python 封装
+        ├── keep_rows.py          切行规则
+        ├── prompt_build.py       媒体标记拼接
+        ├── gate_client.py        被 llama_core 借 check_rows 用
+        ├── bin/llama-gate-core.so 核心
+        └── lib/                  llama.cpp 的六个库（含符号链接）
 ```
 
-**为什么不是一个文件**：节点还 import `tools/llama_gate/` 下四个模块（靠 `repo_root`
-进 sys.path 拿），核心 .so 又链 llama.cpp 的六个库。只拷节点那一个字，
-换台机器就是 `ModuleNotFoundError` / `cannot open shared object`——
+**为什么必须这么多东西**：节点不是一个文件 —— 它还 import `tools/llama_gate/` 下四个模块
+（靠 `repo_root` 进 sys.path 拿），核心 .so 又链 llama.cpp 的六个库。
+只拷节点那一个字，换台机器就是 `ModuleNotFoundError` / `cannot open shared object`，
 而这些错往往只在 ComfyUI 的 stderr 里，用户看到的是"图坏了"。
 
 ## 二、构建机上的前提
@@ -58,26 +57,24 @@ inproc-bundle/
 scp -r /tmp/inproc-bundle 目标机:/opt/
 # 目标机上：
 cd /opt/inproc-bundle
-python check.py                          # 1. 自检：库齐不齐、核心能不能加载
-python install.py --comfyui /opt/ComfyUI # 2. 装节点（拷目录 + 清 pyc，幂等）
+python check.py                                     # 1. 自检：库齐不齐、核心能不能加载
+cp -r qwen_inproc /opt/ComfyUI/custom_nodes/        # 2. 整个拷进 custom_nodes
+rm -f /opt/ComfyUI/custom_nodes/__pycache__/qwen_inproc*.pyc
 pm2 restart comfyui
-grep GGUF /etc/llama-gate.env            # 3. 模型路径对不对
+grep GGUF /etc/llama-gate.env                       # 3. 模型路径对不对
 ```
 
-**`install.py` 是幂等的**：更新就是再跑一次，不要手工对齐两边的文件。
+**就一个目录**：`custom_nodes/qwen_inproc/` 里含节点、四个模块、核心、六个库。
+不依赖包外任何位置。
 
-图里三个路径要填**包的位置**（节点装进 `custom_nodes/qwen_inproc/` 之后，它自己的
-相对路径指向的是 ComfyUI 目录，靠猜找不到）：
-
-| 输入 | 填什么 |
-|---|---|
-| `repo_root` | 包的位置（`/opt/inproc-bundle`）—— 节点靠它进 sys.path 拿 `tools/llama_gate/` |
-| `core_so` | `<包>/tools/llama_gate/bin/llama-gate-core.so` |
-| `lib_dir` | `<包>/tools/llama_gate/lib` |
+图里的 `repo_root` / `core_so` / `lib_dir` **留空即可** —— 节点按自己的位置
+（`custom_nodes/qwen_inproc/`）自动找到同级 `tools/llama_gate/{bin,lib}/`。
+要手填的话三项都指 `/opt/ComfyUI/custom_nodes/qwen_inproc` 下的对应位置。
 
 `gguf` / `mmproj` 留空走 `/etc/llama-gate.env`。
 
-已真机验过：从 `custom_nodes/qwen_inproc/` 执行、用包内核心与库出图成功（12.54 秒，含载模型）。
+已真机验过：从 `custom_nodes/qwen_inproc/` 执行、用它自己目录里的核心与库出图成功
+（12.64 秒，含载模型）。
 
 ## 四、自检脚本查什么
 
@@ -101,16 +98,18 @@ grep GGUF /etc/llama-gate.env            # 3. 模型路径对不对
 绝对路径，但节点在加载前会**显式预载包内 `lib/` 里的依赖**（`LD_LIBRARY_PATH` 在进程内
 改无效——glibc 只在进程启动时读一次，实测过），所以 RUNPATH 失效不影响。
 
-## 六、改包里的文件后
+## 六、更新
 
-Python 在符号链接下可能按链接那侧的 mtime 判断缓存失效——改了源码记得清 pyc：
+重新打包，然后**整个目录覆盖**过去（别只拷 `__init__.py` —— 库和模块也一起更新）：
 
 ```bash
-rm -f <ComfyUI>/custom_nodes/__pycache__/qwen21_inproc*.pyc
+rm -rf <ComfyUI>/custom_nodes/qwen_inproc
+cp -r qwen_inproc <ComfyUI>/custom_nodes/
+rm -f <ComfyUI>/custom_nodes/__pycache__/qwen_inproc*.pyc
 pm2 restart comfyui
 ```
 
-症状是"日志里的行号/路径是旧的"，而文件明明已经改了——看到这个先清 pyc。
+**pyc 必须清**：不清的话 ComfyUI 可能一直跑上一版（改过源码后症状是日志里的行号/路径是旧的）。
 
 ## 七、回退
 

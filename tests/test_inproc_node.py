@@ -114,29 +114,6 @@ def test_env文件不在时回硬路径且不崩(monkeypatch):
     assert gguf and mmproj and gguf.endswith(".gguf") and mmproj.endswith(".gguf")
 
 
-def test_核心路径经符号链接也能找到(tmp_path, monkeypatch):
-    """节点是**链**进 ComfyUI 的 custom_nodes 的（复制会漂移，§29 栽过一次）。
-    于是 `__file__` 是 ComfyUI 那侧的路径，`../tools/...` 指过去找不到 —— 必须解真实路径。"""
-    import os
-
-    import comfy_nodes.qwen21_inproc_encode as mod
-
-    real = tmp_path / "repo" / "comfy_nodes"
-    real.mkdir(parents=True)
-    so = tmp_path / "repo" / "tools" / "llama_gate" / "bin" / "llama-gate-core.so"
-    so.parent.mkdir(parents=True)
-    so.write_bytes(b"x")
-    # 模拟 ComfyUI 侧的符号链接：link/comfy_nodes/qwen.py -> repo/comfy_nodes/qwen.py
-    link_root = tmp_path / "ComfyUI" / "custom_nodes"
-    link_root.mkdir(parents=True)
-    os.symlink(real / "qwen21_inproc_encode.py", link_root / "qwen21_inproc_encode.py")
-    assert not os.path.exists(os.path.join(str(link_root), "..", "tools")), "前提：ComfyUI 侧没有 tools/"
-    got = mod._find_core_so.__wrapped__ if hasattr(mod._find_core_so, "__wrapped__") else None
-    # 直接验解析逻辑：把 __file__ 换到符号链接那侧
-    monkeypatch.setattr(mod, "__file__", str(link_root / "qwen21_inproc_encode.py"))
-    assert mod._find_core_so() == str(so)
-
-
 def test_走进程内档的条件看回落后的路径():
     """图里 gguf/mmproj 是空串（默认），真路径来自 /etc/llama-gate.env。
     判断"能不能走进程内"必须用回落后的值 —— 只看图里那两个空串会永远落到降级分支，
@@ -249,3 +226,37 @@ def test_设定后核心路径跟着变(tmp_path, monkeypatch):
     assert mod._core_so() == str(core)
     assert mod.lib_dir() == str(lib)
     mod.reset_core_paths()
+
+
+def test_核心路径认识自包含包形态(tmp_path):
+    """自包含包：节点在 custom_nodes/qwen_inproc/，核心在**同级**的
+    tools/llama_gate/bin/ —— 拷一个目录到另一台机就能用。"""
+    import comfy_nodes.qwen21_inproc_encode as mod
+
+    pkg = tmp_path / "qwen_inproc"
+    core = pkg / "tools" / "llama_gate" / "bin" / "llama-gate-core.so"
+    core.parent.mkdir(parents=True)
+    core.write_bytes(b"x")
+    lib = pkg / "tools" / "llama_gate" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "libllama.so.1").write_bytes(b"x")
+    monkey = pytest.importorskip("pytest")
+    import unittest.mock as m
+
+    with m.patch.object(mod, "__file__", str(pkg / "__init__.py")):
+        assert mod._find_core_so() == str(core)
+        assert mod._find_lib_dir() == str(lib)
+
+
+def test_核心路径认识仓库直跑形态(tmp_path):
+    """仓库直跑：节点在 <repo>/comfy_nodes/，核心在 <repo>/tools/llama_gate/bin/。"""
+    import unittest.mock as m
+
+    import comfy_nodes.qwen21_inproc_encode as mod
+
+    repo = tmp_path / "repo"
+    core = repo / "tools" / "llama_gate" / "bin" / "llama-gate-core.so"
+    core.parent.mkdir(parents=True)
+    core.write_bytes(b"x")
+    with m.patch.object(mod, "__file__", str(repo / "comfy_nodes" / "qwen21_inproc_encode.py")):
+        assert mod._find_core_so() == str(core)
