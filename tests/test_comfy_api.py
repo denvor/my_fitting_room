@@ -446,3 +446,53 @@ def test_check_collects_every_missing_weight_at_once(serve):
     result = comfy_api.check(URL)
     assert not result.ok and len(result.problems) == 2
     assert any("UNETLoader" in p for p in result.problems) and any("CLIPLoader" in p for p in result.problems)
+
+
+# --- 第 4 档：进程内 llama.cpp（不经过常驻服务）-----------------------------
+
+INPROC_ENCODER = "TextEncodeQwenImage21Inproc"
+
+
+def test_inproc_档换编码节点并把_CLIPLoader_摘了():
+    """与第 3 档同一个道理：8B 不在图里算，那颗 8.9 GB 就不该进显存。"""
+    g = build_graph("p.jpg", ["g.jpg"], "把衣服穿上", 1152, 7, "t", encoder="inproc",
+                    llama_repo_root="/repo", llama_work_dir="/work")
+    assert not any(n["class_type"] == "CLIPLoader" for n in g.values())
+    inp = node(g, INPROC_ENCODER)["inputs"]
+    assert "clip" not in inp
+    assert inp["prompt"] == "把衣服穿上" and inp["resolution"] == 1152 and inp["negative_prompt"] == ""
+    assert inp["repo_root"] == "/repo" and inp["work_dir"] == "/work"
+    assert inp["cond_dtype"] == "float32"      # 写死而不靠默认值：§23/§24 都是 float32 量的
+
+
+def test_inproc_档其余节点号一动不动():
+    """与 llama 档一样：只换编码节点内容 + 只摘 CLIP，别的节点号一律不动。"""
+    a = build_graph("p.jpg", ["g.jpg"], "x", 1152, 7, "t")
+    b = build_graph("p.jpg", ["g.jpg"], "x", 1152, 7, "t", encoder="inproc")
+    clip = next(k for k, v in a.items() if v["class_type"] == "CLIPLoader")
+    assert set(b) == set(a) - {clip}
+    enc = next(k for k, v in b.items() if v["class_type"] == INPROC_ENCODER)
+    s = node(b, "KSampler")["inputs"]
+    assert s["positive"] == [enc, 0] and s["negative"] == [enc, 1] and s["latent_image"] == [enc, 2]
+    assert s["cfg"] == 1.0
+
+
+def test_inproc_档的图与llama_档同形():
+    """两档只差编码节点本身 —— 图结构不同的话，比出来的图差就说不清是谁贡献的。"""
+    a = build_graph("p.jpg", ["g.jpg"], "x", 1152, 7, "t", encoder="llama",
+                    llama_repo_root="/r", llama_work_dir="/w")
+    b = build_graph("p.jpg", ["g.jpg"], "x", 1152, 7, "t", encoder="inproc",
+                    llama_repo_root="/r", llama_work_dir="/w")
+    assert set(a) == set(b)
+    na = next(k for k, v in a.items() if v["class_type"] == LLAMA_ENCODER)
+    nb = next(k for k, v in b.items() if v["class_type"] == INPROC_ENCODER)
+    assert na == nb, "编码节点号必须一致（缓存键与连线都跟着它走）"
+    for k in a:
+        if k in (na, nb):
+            continue
+        assert a[k] == b[k]
+
+
+def test_shipped_inproc_node_file_declares_the_class_the_graph_sends():
+    src = (Path(__file__).resolve().parent.parent / "comfy_nodes" / "qwen21_inproc_encode.py").read_text()
+    assert f'node_id="{comfy_api.ENCODER_CLASS_INPROC}"' in src

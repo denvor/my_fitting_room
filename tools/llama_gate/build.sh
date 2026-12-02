@@ -6,9 +6,13 @@
 # 就没了，编译产物却还在 —— 直到跑一次才发现图变了，而且不报错、只是静默画错。
 #
 # 用法：
-#   tools/llama_gate/build.sh                 # 打补丁 + 需要时编库 + 编二进制
-#   tools/llama_gate/build.sh --skip-lib      # 库已在，只打补丁 + 编二进制
+#   tools/llama_gate/build.sh                 # 打补丁 + 需要时编库 + 编服务 + 编进程内核心
+#   tools/llama_gate/build.sh --skip-lib      # 库已在，只打补丁 + 编两个产物
 #   tools/llama_gate/build.sh --rebuild-lib   # 强制重编库（换 ROCm / 换 llama.cpp 版本后）
+#
+# 两个产物：
+#   bin/llama-gate         服务（systemd 管，socket /run/llama-gate/gate.sock）
+#   bin/llama-gate-core.so 进程内核心（独立节点用，导出 core_open/core_encode/core_close）
 #
 # 环境变量：
 #   LLAMA_ROOT   llama.cpp 检出位置，默认 ~/work/llama/llama.cpp
@@ -85,8 +89,8 @@ else
     echo "[2/3] 库已在且比源码新（$LIB），跳过（--rebuild-lib 强制重编）"
 fi
 
-# --- 3. 编 llama-gate ---
-echo "[3/3] 编 llama-gate"
+# --- 3. 编 llama-gate（服务）---
+echo "[3/4] 编 llama-gate（服务）"
 mkdir -p "$REPO_ROOT/tools/llama_gate/bin"
 g++ -O1 -std=c++17 \
     -I include -I ggml/include -I tools/mtmd -I src \
@@ -96,3 +100,14 @@ g++ -O1 -std=c++17 \
 echo "产物：$OUT_BIN"
 echo "依赖（该指向 \$LLAMA_ROOT/build/bin）："
 ldd "$OUT_BIN" | grep -E "libllama|libmtmd" || true
+
+# --- 4. 编 llama-gate-core（进程内核心，独立节点用）---
+CORE_SO="$REPO_ROOT/tools/llama_gate/bin/llama-gate-core.so"
+echo "[4/4] 编 llama-gate-core（进程内核心，独立节点用）"
+g++ -O1 -std=c++17 -fPIC -shared \
+    -I include -I ggml/include -I tools/mtmd -I src \
+    "$REPO_ROOT/tools/llama_gate/llama_core.cpp" \
+    -L "$LLAMA_ROOT/build/bin" -lllama -lmtmd -Wl,-rpath,"$LLAMA_ROOT/build/bin" \
+    -o "$CORE_SO"
+echo "产物：$CORE_SO"
+ldd "$CORE_SO" | grep -E "libllama|libmtmd" || true

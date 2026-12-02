@@ -32,7 +32,10 @@ ENCODER_CLASS = "TextEncodeQwenImage21PosOnly"
 # 第三档（llama.cpp 出编码）换的只有这一颗节点：DiT / VAE / 采样全部照旧。
 # 节点源码 `comfy_nodes/qwen21_precomp_cond.py`，装法同上面那颗（拷进 custom_nodes 后重启才生效）。
 ENCODER_CLASS_LLAMA = "TextEncodeQwenImage21Precomputed"
-ENCODERS = ("posonly", "llama")
+# 第四档（llama.cpp 出编码，**不经过常驻服务**）：编码核心载在 ComfyUI 自己的进程里，
+# 省掉 socket/systemd 那一串。节点源码 `comfy_nodes/qwen21_inproc_encode.py`。
+ENCODER_CLASS_INPROC = "TextEncodeQwenImage21Inproc"
+ENCODERS = ("posonly", "llama", "inproc")
 
 HTTP_TIMEOUT = 30
 VIEW_TIMEOUT = 60
@@ -160,6 +163,23 @@ def build_graph(person_name: str, ref_names: list[str], prompt: str, resolution:
                 **images_wiring,
             },
         }
+    elif encoder == "inproc":
+        enc_node = {
+            "class_type": ENCODER_CLASS_INPROC,
+            "inputs": {
+                "vae": [vae, 0],
+                "prompt": prompt,
+                "negative_prompt": "",
+                "resolution": resolution,
+                "cond_path": "",              # 空 = 走进程内核心；产物不在时节点会当场报人话
+                "cond_dtype": "float32",      # 同 llama 档：不靠默认值
+                "gguf": "",                   # 空 = 读环境变量 LLAMA_GATE_GGUF
+                "mmproj": "",                 # 空 = 读环境变量 LLAMA_GATE_MMPROJ
+                "repo_root": llama_repo_root,
+                "work_dir": llama_work_dir,
+                **images_wiring,
+            },
+        }
     graph = {
         **load,
         unet: {"class_type": "UNETLoader", "inputs": {"unet_name": UNET_NAME, "weight_dtype": "default"}},
@@ -185,7 +205,7 @@ def build_graph(person_name: str, ref_names: list[str], prompt: str, resolution:
         dec: {"class_type": "VAEDecode", "inputs": {"samples": [samp, 0], "vae": [vae, 0]}},
         save: {"class_type": "SaveImage", "inputs": {"images": [dec, 0], "filename_prefix": prefix}},
     }
-    if encoder == "llama":
+    if encoder in ("llama", "inproc"):
         del graph[clip]   # 只删这一格，其余节点号一律不动（平移会让缓存键和连线全变）
     return graph
 
@@ -278,7 +298,7 @@ def generate(
         rewrite_status="",
         # 记录里要能看出是哪条路出的图：第 3 档与第 2 档的差别只在编码那颗节点，
         # 事后拿"哪张图是哪档生的"做对拍时，混在一个 source 里就没法分了
-        source="comfyui_llama" if encoder == "llama" else "comfyui",
+        source={"llama": "comfyui_llama", "inproc": "comfyui_inproc"}.get(encoder, "comfyui"),
     )
 
 
@@ -304,12 +324,15 @@ def healthy(comfy_url: str) -> bool:
 def check(comfy_url: str, source: str = "comfyui") -> CheckResult:
     """设置页那颗按钮：能不能连上、节点在不在、权重名对不对，几种坏法分开说。
 
-    `source` 决定"该有哪颗编码节点"和"要不要那颗 8B"：第 3 档的图里没有 `CLIPLoader`，
-    按第 2 档的标准查它会报"权重没下载"那种假问题，而真要缺的 llama 节点反倒没查。
+    `source` 决定"该有哪颗编码节点"和"要不要那颗 8B"：第 3、4 档的图里都没有 `CLIPLoader`，
+    按第 2 档的标准查它们会报"权重没下载"那种假问题，而真要缺的编码节点反倒没查。
     """
     url = comfy_url.rstrip("/")
-    llama = source == "comfyui_llama"
-    want_node = ENCODER_CLASS_LLAMA if llama else ENCODER_CLASS
+    no_clip = source in ("comfyui_llama", "comfyui_inproc")
+    node_file = {"comfyui_llama": "qwen21_precomp_cond",
+                 "comfyui_inproc": "qwen21_inproc_encode"}.get(source, "qwen21_posonly_encode")
+    want_node = {"comfyui_llama": ENCODER_CLASS_LLAMA,
+                 "comfyui_inproc": ENCODER_CLASS_INPROC}.get(source, ENCODER_CLASS)
     try:
         _get_json(f"{url}/system_stats", CHECK_TIMEOUT)
         # 官方那个编码节点图里已经不用了，留这一条是当"ComfyUI 版本够新"的代理：
@@ -317,12 +340,14 @@ def check(comfy_url: str, source: str = "comfyui") -> CheckResult:
         if not _get_json(f"{url}/object_info/TextEncodeQwenImage21", CHECK_TIMEOUT):
             return CheckResult(False, (f"{url} 这台 ComfyUI 没有 TextEncodeQwenImage21 节点，版本或装法不对",))
         if not _get_json(f"{url}/object_info/{want_node}", CHECK_TIMEOUT):
+            hint = (f"，再跑 tools/llama_gate/build.sh 编 llama-gate-core.so"
+                    if source == "comfyui_inproc" else "")
             return CheckResult(False, (
                 f"{url} 这台 ComfyUI 没装 {want_node}：把仓库里的 comfy_nodes/"
-                f"{'qwen21_precomp_cond' if llama else 'qwen21_posonly_encode'}.py "
-                "拷进 ComfyUI 的 custom_nodes 目录，再重启 ComfyUI 才生效（图里发的就是它）",))
+                f"{node_file}.py 链进 ComfyUI 的 custom_nodes 目录，再重启 ComfyUI 才生效"
+                f"（图里发的就是它）{hint}",))
         problems = []
-        weights = {k: v for k, v in WEIGHTS.items() if not (llama and k == "CLIPLoader")}
+        weights = {k: v for k, v in WEIGHTS.items() if not (no_clip and k == "CLIPLoader")}
         for cls, (widget, want) in weights.items():
             options = _enum_options(_get_json(f"{url}/object_info/{cls}", CHECK_TIMEOUT), cls, widget)
             if options is None:

@@ -40,3 +40,8 @@ def no_real_comfy_traffic(monkeypatch):
 
     for seam in ("_post_multipart", "_post_json", "_get_json", "_get_bytes", "_sleep"):
         monkeypatch.setattr(comfy_api, seam, refuse)
+
+
+def pytest_configure(config):
+    """真机要载 11 GB 模型的那几个用例打 gpu 标，默认跳过（`pytest -m gpu` 才跑）。"""
+    config.addinivalue_line("markers", "gpu: 需要 AMD 卡 + 编好的 llama-gate-core.so，会真载 11 GB 模型")

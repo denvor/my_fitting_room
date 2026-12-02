@@ -19,6 +19,17 @@ DEFAULT_SOCK = "/run/llama-gate/gate.sock"
 GATE_TIMEOUT = 600   # 一次取数 ≈ 7 秒（§25 分段账），留一百倍余量给冷盘与别的进程抢 GPU
 
 
+def check_rows(total_rows: int, chunks: list[dict]) -> None:
+    """行数账：`total_rows` 必须等于各段 token 之和。
+
+    不符 ⇒ 这份 meta/结果不是同一次取的（指错目录、被并发覆盖，或者核心中途死了半截）。
+    服务版（读 pre.bin）与节点版（进程内直取）**共用这一条**，别在两边各写一份。
+    """
+    chunk_rows = sum(int(c["n_tokens"]) for c in chunks)
+    if total_rows != chunk_rows:
+        raise ValueError(f"total_rows={total_rows}，chunks 段长合计 {chunk_rows} —— 这份结果不是同一次取的数")
+
+
 def gate_layout(meta: dict, byte_size: int) -> tuple[list[int], list[int]]:
     """对账：这份 meta 与落地的 pre.bin 是不是同一件事，然后给要读的行号与图像槽位。
 
@@ -28,9 +39,7 @@ def gate_layout(meta: dict, byte_size: int) -> tuple[list[int], list[int]]:
     """
     n_embd = int(meta["n_embd"])
     total_rows = int(meta["total_rows"])
-    chunk_rows = sum(int(c["n_tokens"]) for c in meta["chunks"])
-    if total_rows != chunk_rows:
-        raise ValueError(f"meta 里 total_rows={total_rows}，chunks 段长合计 {chunk_rows} —— 这份 meta 不是这次取的数")
+    check_rows(total_rows, meta["chunks"])
     need = total_rows * n_embd * 4
     if byte_size < need:
         raise ValueError(f"pre.bin 只有 {byte_size} 字节，按 {total_rows} 行 × {n_embd} 列要 {need} 字节 —— "
