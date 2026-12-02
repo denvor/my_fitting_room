@@ -44,9 +44,38 @@ def _find_core_so():
 CORE_VRAM_BYTES = 11_870_000_000
 
 
+# 图里可以指定核心与库的位置。为什么必须能指定：节点装进 `custom_nodes/<名字>/` 之后，
+# `__file__` 的相对路径指向的是 ComfyUI 目录，不是包的位置 —— 靠猜找不到。
+# 部署包形态下路径就是包内那两个（`tools/llama_gate/bin/` 与 `tools/llama_gate/lib/`）。
+_OVERRIDE: dict[str, str] = {}
+
+
+def set_core_paths(core_so: str, lib_dir: str = "") -> None:
+    """设定核心 .so 与库目录（节点每次执行时按图里的输入调）。"""
+    _OVERRIDE["core_so"] = core_so
+    if lib_dir:
+        _OVERRIDE["lib"] = lib_dir
+
+
+def reset_core_paths() -> None:
+    _OVERRIDE.clear()
+
+
 def _core_so():
-    """每次调用时解析，不缓存 —— 节点是链进 ComfyUI 的，`__file__` 那侧的相对路径不可靠。"""
+    """核心 .so 在哪：图里指定 > 按 `__file__` 猜。"""
+    if _OVERRIDE.get("core_so"):
+        return _OVERRIDE["core_so"]
     return _find_core_so()
+
+
+def lib_dir() -> str:
+    """库目录：图里指定 > 核心模块自己探。"""
+    if _OVERRIDE.get("lib"):
+        return _OVERRIDE["lib"]
+    from tools.llama_gate import llama_core
+
+    d = llama_core.lib_dir()
+    return str(d) if d is not None else ""
 
 
 def inproc_available() -> bool:
@@ -192,6 +221,10 @@ class InprocCoreModel:
             return
         from tools.llama_gate import llama_core
 
+        # 图里指定了库目录就设进核心（部署包形态：库在包内 lib/，核心自己的探测指不准）
+        lib = lib_dir()
+        if lib:
+            llama_core.set_lib_dir(lib)
         self.handle = llama_core.core_open(self.gguf, self.mmproj, self.n_ctx, self.n_batch,
                                            so_path=_core_so())
 
@@ -321,6 +354,11 @@ def _schema():
             io.String.Input("negative_prompt", multiline=True, dynamic_prompts=True,
                             tooltip="本节点不编码它，只为与 fork 节点同形而保留（cfg 必须 1.0）。"),
             io.Vae.Input("vae", optional=True),
+            io.String.Input("core_so", advanced=True, default="",
+                            tooltip="核心 .so 的路径；空 = 按节点位置猜（本机仓库里那样）。"
+                                    "部署包装在 custom_nodes/<名字>/ 下时填包内那个。"),
+            io.String.Input("lib_dir", advanced=True, default="",
+                            tooltip="llama.cpp 六个库所在的目录；空 = 自动探测。部署包填包内 lib/。"),
             io.Int.Input("resolution", default=0, min=0, max=4096, step=32,
                          tooltip="与 TextEncodeQwenImage21PosOnly 同一个意思：参考图按 32 取整缩到这个像素预算，0 = 各自原尺寸。"),
             io.Combo.Input("cond_dtype", options=["float32", "bfloat16"], default="float32", advanced=True),
@@ -353,9 +391,11 @@ def _node_class():
 
         @classmethod
         def execute(cls, gguf, mmproj, repo_root, work_dir, cond_path, prompt, negative_prompt,
-                    vae=None, resolution=0, cond_dtype="float32",
+                    core_so="", lib_dir="", vae=None, resolution=0, cond_dtype="float32",
                     images: io.Autogrow.Type = None) -> io.NodeOutput:
             del negative_prompt  # cfg=1 时负向本来就不进采样器
+            # 图里指定了核心/库就用它（部署包形态）；没指定则回自动探测（本机仓库形态）
+            set_core_paths(core_so.strip(), lib_dir.strip())
             images_vl, ref_latents, latent_wh = _resize_and_encode_pixels(images, resolution, vae)
 
             used = "inproc"

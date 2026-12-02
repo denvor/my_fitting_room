@@ -119,7 +119,8 @@ def comfy_resolution(width: int, height: int, size: str = "1k") -> int:
 
 
 def build_graph(person_name: str, ref_names: list[str], prompt: str, resolution: int, seed: int, prefix: str,
-                encoder: str = "posonly", llama_repo_root: str = "", llama_work_dir: str = "") -> dict:
+                encoder: str = "posonly", llama_repo_root: str = "", llama_work_dir: str = "",
+                inproc_core_so: str = "", inproc_lib_dir: str = "") -> dict:
     """人像占 1 号、参考图从 2 号起连排，模型链再往后接 —— 单参考图时逐字等于规格 §6.2 那份图。
 
     参考图必须写成 `images.image_1` 这种点号平铺的键：换成嵌套字典或数组，ComfyUI 不报错，
@@ -175,6 +176,10 @@ def build_graph(person_name: str, ref_names: list[str], prompt: str, resolution:
                 "cond_dtype": "float32",      # 同 llama 档：不靠默认值
                 "gguf": "",                   # 空 = 读环境变量 LLAMA_GATE_GGUF
                 "mmproj": "",                 # 空 = 读环境变量 LLAMA_GATE_MMPROJ
+                # 空 = 节点按自己的位置猜（仓库里直接跑那种）；
+                # 部署包装在 custom_nodes/<名字>/ 下时，图里要填包内那两个路径
+                "core_so": inproc_core_so,
+                "lib_dir": inproc_lib_dir,
                 "repo_root": llama_repo_root,
                 "work_dir": llama_work_dir,
                 **images_wiring,

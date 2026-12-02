@@ -55,7 +55,7 @@ def test_打包产物含节点与全部模块(tmp_path):
                        capture_output=True, text=True, cwd=str(REPO))
     assert r.returncode == 0, r.stderr[-800:]
     root = tmp_path / "bundle"
-    assert (root / "custom_nodes" / "qwen21_inproc_encode.py").exists()
+    assert (root / "custom_nodes" / "qwen_inproc" / "__init__.py").exists()
     for rel in ("llama_core.py", "keep_rows.py", "prompt_build.py", "gate_client.py"):
         assert (root / "tools" / "llama_gate" / rel).exists(), f"少了 {rel}"
 
@@ -119,3 +119,53 @@ def test_核心能报出lib目录位置():
     if d is not None:
         assert d.name == "lib", f"该报包内形态的 lib/，实际 {d}"
         assert (d / "libllama.so.1").exists(), f"报了 {d} 但里面没库"
+
+
+def test_节点放子目录_不是平铺(tmp_path):
+    """ComfyUI 按 custom_nodes/<名字>/__init__.py 加载（目录形态实测可用）。
+    平铺成单文件再让用户链过去是多一道手工步骤，链错了还不报错。"""
+    r = subprocess.run([sys.executable, str(BUNDLE_TOOL), str(tmp_path / "bundle")],
+                       capture_output=True, text=True, cwd=str(REPO))
+    assert r.returncode == 0, r.stderr[-500:]
+    root = tmp_path / "bundle"
+    assert (root / "custom_nodes" / "qwen_inproc" / "__init__.py").exists()
+    assert not (root / "custom_nodes" / "qwen21_inproc_encode.py").exists(), "不该平铺"
+
+
+def test_有一键安装脚本且幂等(tmp_path):
+    """更新就是再跑一次 install.py —— 手工对齐两份文件一定会漂（§29 栽过）。"""
+    root = tmp_path / "bundle"
+    r = subprocess.run([sys.executable, str(BUNDLE_TOOL), str(root)],
+                       capture_output=True, text=True, cwd=str(REPO))
+    assert r.returncode == 0, r.stderr[-500:]
+    inst = root / "install.py"
+    assert inst.exists() and os.access(inst, os.X_OK)
+
+    fake_comfy = tmp_path / "ComfyUI"
+    (fake_comfy / "custom_nodes").mkdir(parents=True)
+    run1 = subprocess.run([sys.executable, str(inst), "--comfyui", str(fake_comfy)],
+                          capture_output=True, text=True, cwd=str(root))
+    assert run1.returncode == 0, run1.stderr[-300:]
+    d = fake_comfy / "custom_nodes" / "qwen_inproc" / "__init__.py"
+    assert d.exists(), f"节点没装进去：{run1.stdout[-300:]}"
+    # 幂等：再跑一次还成功，且没报错
+    run2 = subprocess.run([sys.executable, str(inst), "--comfyui", str(fake_comfy)],
+                          capture_output=True, text=True, cwd=str(root))
+    assert run2.returncode == 0, run2.stderr[-300:]
+    assert d.exists()
+
+
+def test_安装脚本会清pyc(tmp_path):
+    """不清 pyc 的话 ComfyUI 可能一直跑上一版 —— 改过源码后症状是日志行号/路径是旧的。"""
+    root = tmp_path / "bundle"
+    r = subprocess.run([sys.executable, str(BUNDLE_TOOL), str(root)],
+                       capture_output=True, text=True, cwd=str(REPO))
+    assert r.returncode == 0
+    fake = tmp_path / "ComfyUI"
+    cache = fake / "custom_nodes" / "__pycache__"
+    cache.mkdir(parents=True)
+    (cache / "qwen_inproc.cpython-313.pyc").write_bytes(b"old")
+    run = subprocess.run([sys.executable, str(root / "install.py"), "--comfyui", str(fake)],
+                         capture_output=True, text=True, cwd=str(root))
+    assert run.returncode == 0, run.stderr[-300:]
+    assert not (cache / "qwen_inproc.cpython-313.pyc").exists(), "旧 pyc 没清掉"

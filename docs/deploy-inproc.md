@@ -20,9 +20,10 @@ python tools/llama_gate/make_bundle.py /tmp/inproc-bundle
 ```
 inproc-bundle/
 ├── check.py                       自检（拷过去先跑这个）
+├── install.py                     一键装进 ComfyUI（幂等，顺带清 pyc）
 ├── README.md                      装法
 ├── custom_nodes/
-│   └── qwen21_inproc_encode.py    节点
+│   └── qwen_inproc/__init__.py    节点（ComfyUI 认的子目录形态）
 └── tools/llama_gate/
     ├── llama_core.py              核心的 Python 封装
     ├── keep_rows.py               切行规则
@@ -57,23 +58,26 @@ inproc-bundle/
 scp -r /tmp/inproc-bundle 目标机:/opt/
 # 目标机上：
 cd /opt/inproc-bundle
-python check.py                     # 1. 自检：库齐不齐、核心能不能加载
-```
-
-自检过了之后：
-
-```bash
-# 2. 链节点进 ComfyUI（链，不要拷 —— 拷两份会漂移）
-ln -sfn /opt/inproc-bundle/custom_nodes/qwen21_inproc_encode.py \
-           <ComfyUI>/custom_nodes/qwen21_inproc_encode.py
+python check.py                          # 1. 自检：库齐不齐、核心能不能加载
+python install.py --comfyui /opt/ComfyUI # 2. 装节点（拷目录 + 清 pyc，幂等）
 pm2 restart comfyui
-
-# 3. 模型路径：节点按 环境变量 > /etc/llama-gate.env > 硬路径兜底 找
-grep GGUF /etc/llama-gate.env
+grep GGUF /etc/llama-gate.env            # 3. 模型路径对不对
 ```
 
-图里 `repo_root` 填 `/opt/inproc-bundle`（节点靠它进 sys.path 拿 `tools/llama_gate/`），
+**`install.py` 是幂等的**：更新就是再跑一次，不要手工对齐两边的文件。
+
+图里三个路径要填**包的位置**（节点装进 `custom_nodes/qwen_inproc/` 之后，它自己的
+相对路径指向的是 ComfyUI 目录，靠猜找不到）：
+
+| 输入 | 填什么 |
+|---|---|
+| `repo_root` | 包的位置（`/opt/inproc-bundle`）—— 节点靠它进 sys.path 拿 `tools/llama_gate/` |
+| `core_so` | `<包>/tools/llama_gate/bin/llama-gate-core.so` |
+| `lib_dir` | `<包>/tools/llama_gate/lib` |
+
 `gguf` / `mmproj` 留空走 `/etc/llama-gate.env`。
+
+已真机验过：从 `custom_nodes/qwen_inproc/` 执行、用包内核心与库出图成功（12.54 秒，含载模型）。
 
 ## 四、自检脚本查什么
 
@@ -113,7 +117,7 @@ pm2 restart comfyui
 第 4 档**没有改默认来源**（仍是 `comfyui` = 第 2 档），所以"回退"就是不选它：
 
 ```bash
-rm <ComfyUI>/custom_nodes/qwen21_inproc_encode.py
+rm -rf <ComfyUI>/custom_nodes/qwen_inproc
 pm2 restart comfyui
 ```
 

@@ -224,3 +224,28 @@ def test_release后下次重新载(monkeypatch):
     mod.release_core_model()
     b = mod.get_core_model("a.gguf", "m", repo_root="/r")
     assert a is not b and n[0] == 2
+
+
+def test_核心路径可由图里指定(tmp_path, monkeypatch):
+    """节点装进 custom_nodes/<名字>/ 之后，`__file__` 的相对路径不再指向仓库 ——
+    必须能从图里指定核心 .so 与库目录（部署包形态：包内自带，路径就是包的位置）。"""
+    import comfy_nodes.qwen21_inproc_encode as mod
+
+    import inspect
+
+    assert "core_so" in inspect.getsource(mod._node_class)
+    assert hasattr(mod, "set_core_paths"), "要能在执行时设定核心与库的位置"
+
+
+def test_设定后核心路径跟着变(tmp_path, monkeypatch):
+    import comfy_nodes.qwen21_inproc_encode as mod
+
+    core = tmp_path / "llama-gate-core.so"
+    core.write_bytes(b"x")
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "libllama.so.1").write_bytes(b"x")
+    mod.set_core_paths(str(core), str(lib))
+    assert mod._core_so() == str(core)
+    assert mod.lib_dir() == str(lib)
+    mod.reset_core_paths()

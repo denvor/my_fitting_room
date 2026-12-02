@@ -87,10 +87,14 @@ def build(out: Path, llama_root: Path) -> Path:
 
     missing: list[str] = []
 
-    # 1. 节点
+    # 1. 节点 —— 直接放进 ComfyUI 认的**子目录**（custom_nodes/<名字>/__init__.py），
+    #    不要先平铺再让用户链过去：目录形态 ComfyUI 自己会加载（实测），
+    #    而平铺 + 链接多一道手工步骤，链错了也不报错。
     node_src = REPO / NODE
     if node_src.exists():
-        _copy_with_links(node_src, out / "custom_nodes" / node_src.name)
+        dest_dir = out / "custom_nodes" / "qwen_inproc"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(node_src, dest_dir / "__init__.py")
     else:
         missing.append(str(node_src))
 
@@ -121,8 +125,9 @@ def build(out: Path, llama_root: Path) -> Path:
             continue
         _copy_with_links(src, out_lib / name)
 
-    # 5. 自检脚本 + 说明
+    # 5. 自检脚本 + 一键安装 + 说明
     _write_check(out)
+    _write_install(out)
     _write_readme(out)
 
     if missing:
@@ -212,7 +217,7 @@ def main() -> int:
             print("   ↑ 多半是库没拷全，或者 RUNPATH 指着原来那台机的绝对路径")
 
     print("4) 节点与它 import 的模块")
-    node = HERE / "custom_nodes" / "qwen21_inproc_encode.py"
+    node = HERE / "custom_nodes" / "qwen_inproc" / "__init__.py"
     if not node.exists():
         bad.append(f"节点不在：{node}")
         print(f"   缺 {node}")
@@ -244,6 +249,84 @@ if __name__ == "__main__":
     (out / "check.py").write_text(body, encoding="utf-8")
 
 
+def _write_install(out: Path) -> None:
+    """一键安装：把节点目录拷进 ComfyUI 的 custom_nodes，清 pyc，给重启命令。
+
+    为什么必须是"拷"而不是"链"：链过去之后，仓库里改了源文件而 ComfyUI 那侧的
+    pyc 按链接 mtime 判断失效 —— 实测会一直跑旧版，排查很耗时（§29 栽过一次
+    "节点副本落后一行"）。直接拷两份也一样会漂，所以安装脚本要**幂等重拷 + 清 pyc**，
+    让"更新"就是再跑一次 install.py，而不是一处处手工对齐。
+    """
+    body = '''#!/usr/bin/env python3
+"""把第 4 档装进 ComfyUI —— 拷节点目录 + 清 pyc + 提示重启。
+
+用法：
+    python install.py                       # 自动找 ComfyUI（~/work/ComfyUI）
+    python install.py --comfyui /opt/ComfyUI
+    python install.py --comfyui /opt/ComfyUI --dry-run
+
+幂等：反复跑就是更新。**更新就是再跑一次这个**，不要手工对齐两边的文件。
+"""
+
+import argparse
+import shutil
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+NODE_DIR = "qwen_inproc"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--comfyui", default=str(Path.home() / "work" / "ComfyUI"),
+                    help="ComfyUI 安装位置（默认 ~/work/ComfyUI）")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+
+    src = HERE / "custom_nodes" / NODE_DIR
+    if not (src / "__init__.py").exists():
+        print(f"包不完整：缺 {src / '__init__.py'}", file=sys.stderr)
+        return 1
+
+    cn = Path(a.comfyui) / "custom_nodes"
+    if not cn.parent.exists():
+        print(f"找不到 ComfyUI：{cn.parent}（用 --comfyui 指定）", file=sys.stderr)
+        return 1
+
+    dst = cn / NODE_DIR
+    if a.dry_run:
+        print(f"会拷 {src} -> {dst}")
+        return 0
+
+    cn.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst)
+    print(f"已装：{dst}")
+
+    # pyc 必须清：不清的话 ComfyUI 可能一直跑上一版（改过源码后症状是日志行号/路径是旧的）
+    cache = cn / "__pycache__"
+    if cache.exists():
+        for p in cache.glob(f"{NODE_DIR}*.pyc"):
+            p.unlink()
+            print(f"清掉旧缓存：{p.name}")
+    print()
+    print("下一步：重启 ComfyUI 让节点生效。本机是 pm2 管的话：")
+    print("    pm2 restart comfyui")
+    print("然后确认节点注册上了：")
+    print("    curl -s http://127.0.0.1:8188/object_info/TextEncodeQwenImage21Inproc | head -c 80")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+    p = out / "install.py"
+    p.write_text(body, encoding="utf-8")
+    p.chmod(0o755)
+
+
 def _write_readme(out: Path) -> None:
     body = """# 第 4 档部署包（进程内编码节点）
 
@@ -256,9 +339,8 @@ def _write_readme(out: Path) -> None:
 # 1. 自检（必做：库缺没缺、核心能不能加载，一条命令说完）
 python check.py
 
-# 2. 链节点进 ComfyUI（链，不要拷 —— 拷两份会漂移）
-ln -sfn <这个包>/custom_nodes/qwen21_inproc_encode.py \\
-           <ComfyUI>/custom_nodes/qwen21_inproc_encode.py
+# 2. 装节点（拷目录 + 清 pyc，幂等 —— 更新就是再跑一次）
+python install.py --comfyui <ComfyUI 位置>
 pm2 restart comfyui      # 或者你那台机的 ComfyUI 起停方式
 
 # 3. 设模型路径（节点按 环境变量 > /etc/llama-gate.env > 硬路径兜底 找）
@@ -276,7 +358,7 @@ grep GGUF /etc/llama-gate.env     # 看一眼对不对
 Python 在符号链接下可能按链接那侧的 mtime 判断缓存失效 —— 改了源码记得清 pyc：
 
 ```bash
-rm -f <ComfyUI>/custom_nodes/__pycache__/qwen21_inproc*.pyc
+python install.py --comfyui <ComfyUI 位置>   # 重跑一次就是更新（顺带清 pyc）
 pm2 restart comfyui
 ```
 
@@ -289,7 +371,7 @@ pm2 restart comfyui
 ## 回退
 
 ```bash
-rm <ComfyUI>/custom_nodes/qwen21_inproc_encode.py
+rm -rf <ComfyUI>/custom_nodes/qwen_inproc
 pm2 restart comfyui
 ```
 

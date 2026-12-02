@@ -54,6 +54,19 @@ def _here() -> Path:
     return Path(__file__).resolve().parent
 
 
+_LIB_OVERRIDE: str | None = None
+
+
+def set_lib_dir(path: str | None) -> None:
+    """设定库目录（节点按图里的输入调）。传 None 取消，回自动探测。
+
+    节点装进 `custom_nodes/<名字>/` 之后，核心自己的探测（按 `__file__` 找）指不准 ——
+    部署包形态下要由图里带进来。
+    """
+    global _LIB_OVERRIDE
+    _LIB_OVERRIDE = path
+
+
 def lib_dir() -> Path | None:
     """llama.cpp 的六个库在哪；**没有包内库就返回 None**（开发机形态）。
 
@@ -63,6 +76,8 @@ def lib_dir() -> Path | None:
 
     返回 None 时**不预载** —— 让 RUNPATH 走它原来的路，与部署前行为一致。
     """
+    if _LIB_OVERRIDE:
+        return Path(_LIB_OVERRIDE)
     for cand in (_here() / "lib", _here() / "bin"):
         if (cand / "libllama.so.1").exists():
             return cand
