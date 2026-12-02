@@ -25,13 +25,14 @@ uv pip install --python .venv/bin/python -r requirements.txt   # 或任意 pip i
 
 - 本机打开 `http://127.0.0.1:8000`，局域网设备用本机 IP 加 `:8000`（服务绑 `0.0.0.0`，同网络内任何设备都能访问，所以放公网前先看下面「登录」一节）。
 - 接口地址、密钥、模型名从 `.env` 读：`OPENAI_URL`、`API_KEY`、`MODEL`。图像生成地址由 `OPENAI_URL` 去掉结尾的 `/compatible-mode/v1` 再接 `/api/v1/services/aigc/multimodal-generation/generation` 推导出来。
-- 可选项：`TRYON_SOURCE`（`api` / `comfyui` / `comfyui_llama`，**缺省 `comfyui`**）、`COMFY_URL`（缺省 `http://127.0.0.1:8188`）、
+- 可选项：`TRYON_SOURCE`（`api` / `comfyui` / `comfyui_llama` / `comfyui_inproc`，**缺省 `comfyui`**）、`COMFY_URL`（缺省 `http://127.0.0.1:8188`）、
   `TRYON_PASSWORD`（登录口令，缺省为空 = 不设登录）、`TRYON_COOKIE_SECURE`（`1` = 登录 cookie 只走 HTTPS）、
   `TRYON_SIZE`（`480p` / `720p` / `1k` / `2k`，**缺省 `1k`**）、
   `TRYON_LLAMA_REPO_ROOT` / `TRYON_LLAMA_WORK_DIR`（第三个来源的两条路径，缺省就是本 repo 与 `data/llama-gate`；
   **这两条是 ComfyUI 那台机器上的路径**，异机部署要填 ComfyUI 那台的，不是应用这台的）、
   `TRYON_LLAMA_GATE_SOCK`（取数服务的 socket，缺省 `/run/llama-gate/gate.sock`）、
-  `TRYON_LLAMA_REMOTE`（`1` = ComfyUI 在远端：服务在那一台，应用连不到，第 3 档改成信配置、不禁用）。
+  `TRYON_LLAMA_REMOTE`（`1` = ComfyUI 在远端：服务在那一台，应用连不到，第 3 档改成信配置、不禁用）、
+  `TRYON_INPROC_CORE_SO`（第 4 档的核心 .so 在哪，缺省本 repo 的 `tools/llama_gate/bin/`；异机时填 ComfyUI 那台的路径）。
   这几个只是默认值，设置页里存的值优先。
 - **走本机 ComfyUI 这条（也就是缺省来源）要多装一个节点**：把 `comfy_nodes/qwen21_posonly_encode.py` 拷进
   ComfyUI 的 `custom_nodes/` 目录，然后**重启 ComfyUI** —— 自定义节点只在启动时加载。图里发的编码节点就是它：
@@ -52,6 +53,12 @@ uv pip install --python .venv/bin/python -r requirements.txt   # 或任意 pip i
   它**不是逐位复现的那条**：同 seed 同输入出的是同构图的另一个细节版本（`>16` 的像素占 0.330%、PSNR 38.40，
   对照图与判读见 `docs/compare/llama-cond/index-live.html` 和测量文档 §23 / §24）。
   默认来源仍是 `comfyui`，这一档目前给人自己点着看差别用（换来的是每档快 1~2.3 秒，见上面那张表）。
+- **第四个来源 `comfyui_inproc`（编码核心载在 ComfyUI 进程里，不经常驻服务）**：跑一次
+  `tools/llama_gate/build.sh`（多出一个 `bin/llama-gate-core.so`），再把
+  `comfy_nodes/qwen21_inproc_encode.py` **链**进 ComfyUI 的 `custom_nodes/` 并重启。
+  出图与第 3 档**逐位相同**（§30.5），少一个 systemd 单元与 socket；代价是 1K 慢约 1.5 秒
+  （720p/480p 基本打平，§30.6）。完整部署清单见 `docs/deploy-inproc.md`。
+  默认来源仍是 `comfyui`。
 - **AMD 显卡那台还要设一个环境变量**：ComfyUI 在 AMD 上默认把 `torch.backends.cudnn.enabled` 设成 `False`
   （`comfy/model_management.py:486-490`，注释写的是"对 AMD 性能更好"）。在这条工作流上它正好踩中最疼的地方：
   编码节点第一层的 patch-embedding 卷积因此走 PyTorch 原生参考实现，**同一层慢 23000 倍**（16.5 秒 vs 0.7 毫秒），

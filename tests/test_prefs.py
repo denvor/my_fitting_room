@@ -5,11 +5,11 @@ from pathlib import Path
 from tryon.prefs import DEFAULT_COMFY_URL, VALID_SOURCES, Prefs, is_local, load_prefs, save_prefs
 
 
-def test_第三档是合法来源而且算本机那条():
-    """`comfyui_llama` 换的只是编码那颗节点，DiT/VAE 还在本机 ComfyUI 上跑。
+def test_第三四档是合法来源而且算本机那条():
+    """`comfyui_llama` / `comfyui_inproc` 换的只是编码那一颗节点，DiT/VAE 还在本机 ComfyUI 上跑。
     所以"不花额度、超时按本地算、2K 不给选"这些**都该跟着本机那条走** —— is_local 就是这个判定的唯一出处。"""
-    assert VALID_SOURCES == ("api", "comfyui", "comfyui_llama")
-    assert is_local("comfyui") and is_local("comfyui_llama")
+    assert VALID_SOURCES == ("api", "comfyui", "comfyui_llama", "comfyui_inproc")
+    assert is_local("comfyui") and is_local("comfyui_llama") and is_local("comfyui_inproc")
     assert not is_local("api") and not is_local("gps")
 
 
@@ -137,3 +137,18 @@ def test_saved_settings_are_owner_only_under_a_zero_umask(tmp_path, daemon_umask
     save_prefs(f, Prefs("api", DEFAULT_COMFY_URL, "2k"))
     assert f.stat().st_mode & 0o077 == 0, oct(f.stat().st_mode & 0o777)
     assert f.parent.stat().st_mode & 0o077 == 0, oct(f.parent.stat().st_mode & 0o777)
+
+
+# --- 第 4 档：进程内编码（comfyui_inproc）-----------------------------------
+
+INPROC_SOURCE = "comfyui_inproc"
+
+
+def test_第四档在可选来源里():
+    """不做界面接这一档，节点编好了也没人选得到 —— 部署文档写也白写。"""
+    from tryon.prefs import LOCAL_SOURCES, VALID_SOURCES
+
+    assert INPROC_SOURCE in VALID_SOURCES
+    assert INPROC_SOURCE in LOCAL_SOURCES      # 不花额度
+
+

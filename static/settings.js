@@ -55,6 +55,19 @@ function markLlama(ready, chosen) {
   if (sub) sub.textContent = `${base} · 这台机上取数服务（llama-gate）没起，先看 systemctl status llama-gate`;
 }
 
+function markInproc(ready, chosen) {
+  // 第 4 档（进程内编码）不像第 3 档那样"切过去就跑不了"——它不依赖服务进程。
+  // 所以**不按住**，只在副标里报"核心编没编"，真缺时保存会回一句能照做的话。
+  const input = document.querySelector('input[name="source"][value="comfyui_inproc"]');
+  if (!input) return;
+  const sub = input.parentElement.querySelector(".sub");
+  const base = "不花额度 · 实测 480p 9 秒、720p 23 秒、1K 62 秒 · 出图与 llama.cpp 那档逐位相同 · 不用起服务，只要 build.sh 编过";
+  if (sub) {
+    sub.textContent = ready ? base
+      : `${base} · 这台机上编码核心没编（tools/llama_gate/build.sh），详见 docs/deploy-inproc.md`;
+  }
+}
+
 function renderNow() {
   $("sb-now").textContent = `${SOURCE_NAME[chosenSource()] || chosenSource()} · ${BAND_LABEL[chosenSize()] || chosenSize()}`;
 }
@@ -128,6 +141,7 @@ async function load() {
       if (hit) hit.checked = true;
     }
     markLlama(body.llama_ready === true, body.source === "comfyui_llama");
+    markInproc(body.inproc_ready === true, body.source === "comfyui_inproc");
     savedUrl = body.comfy_url || "";
     $("comfy-url").value = savedUrl;
     $("comfy-url").placeholder = body.default_comfy_url || "";

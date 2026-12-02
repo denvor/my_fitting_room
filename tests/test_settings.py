@@ -101,3 +101,23 @@ def test_no_password_in_env_means_auth_off(tmp_path):
 @pytest.mark.parametrize("raw,expected", [("1", True), ("true", True), ("YES", True), ("0", False), ("", False)])
 def test_cookie_secure_accepts_plain_words(tmp_path, raw, expected):
     assert load_settings(_env(tmp_path, f"TRYON_COOKIE_SECURE={raw}\n")).cookie_secure is expected
+
+
+def test_第四档就绪看核心so在不在_不看socket(tmp_path):
+    """第 4 档的依赖是 `tools/llama_gate/bin/llama-gate-core.so`（在 ComfyUI 那台机上），
+    与第 3 档的 socket 是两回事。用 monkeypatch 掉探测函数，避免依赖开发机上的实际产物。"""
+    from tryon import settings as S
+
+    fake = S.Settings(endpoint="https://example.test/generation", api_key="k", model="m")
+    orig = S.core_so_path
+    try:
+        S.core_so_path = lambda: "/nonexistent/llama-gate-core.so"
+        assert fake.inproc_ready is False
+        import pathlib
+
+        p = tmp_path / "llama-gate-core.so"
+        p.write_bytes(b"x")
+        S.core_so_path = lambda: str(p)
+        assert fake.inproc_ready is True
+    finally:
+        S.core_so_path = orig

@@ -9,11 +9,13 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-# 三个来源（denvor 2026-11-03 定的形态）：官方接口 / 本机 ComfyUI / 本机 ComfyUI 但编码换 llama.cpp
-VALID_SOURCES: tuple[str, str, str] = ("api", "comfyui", "comfyui_llama")
+# 四个来源：官方接口 / 本机 ComfyUI / 本机 ComfyUI 但编码换 llama.cpp（走常驻服务）/
+# 本机 ComfyUI 但编码核心载在自己进程里（不经常驻服务，§30）
+VALID_SOURCES: tuple[str, ...] = ("api", "comfyui", "comfyui_llama", "comfyui_inproc")
 LLAMA_SOURCE = "comfyui_llama"
-# 后两个都落在本机那台 ComfyUI 上：不花额度、超时按本地算、2K 同样被 harakiri 掐 —— 判定只从这儿出一次
-LOCAL_SOURCES = ("comfyui", LLAMA_SOURCE)
+INPROC_SOURCE = "comfyui_inproc"
+# 后三个都落在本机那台 ComfyUI 上：不花额度、超时按本地算、2K 同样被 harakiri 掐 —— 判定只从这儿出一次
+LOCAL_SOURCES = ("comfyui", LLAMA_SOURCE, INPROC_SOURCE)
 VALID_SIZES = ("480p", "720p", "1k", "2k")  # 顺序就是设置页里的顺序：小 → 大
 DEFAULT_SIZE = "1k"  # 默认档：便宜、快；低档和 2K 都要人在设置页里自己切过去
 # 低于 1K 的两档只有本机 ComfyUI 有：接口按面积分档，实测 0.31M 照样扣 58，还回一张输入尺寸的图

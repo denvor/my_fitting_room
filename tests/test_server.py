@@ -546,7 +546,7 @@ def test_settings_endpoint_returns_defaults(make, tmp_path):
 
     assert body["ok"] is True and body["source"] == "comfyui"
     assert body["comfy_url"] == body["default_comfy_url"] == "http://127.0.0.1:8188"
-    assert body["valid_sources"] == ["api", "comfyui", "comfyui_llama"]
+    assert body["valid_sources"] == ["api", "comfyui", "comfyui_llama", "comfyui_inproc"]
     assert body["llama_ready"] is False  # 取数服务不在：第 3 档的状态由服务端报，不让页面猜
 
 
@@ -561,7 +561,7 @@ def test_第三档在服务跑起来的机器上可选可存(make, tmp_path):
         client, _ = make(settings=llama_settings(tmp_path, sock=sock), saved_prefs=None)
 
         body = client.get("/api/settings").get_json()
-        assert body["valid_sources"] == ["api", "comfyui", "comfyui_llama"] and body["llama_ready"] is True
+        assert body["valid_sources"] == ["api", "comfyui", "comfyui_llama", "comfyui_inproc"] and body["llama_ready"] is True
         r = client.post("/api/settings", json={"source": "comfyui_llama", "comfy_url": COMFY_URL})
         assert r.status_code == 200 and r.get_json()["source"] == "comfyui_llama"
 
@@ -798,3 +798,60 @@ def test_quota_header_reports_env_source_without_a_file(tmp_path):
     app.testing = True
 
     assert app.test_client().get("/api/quota").get_json()["source"] == "comfyui"
+
+
+def test_第四档可选可存而且不查额度(make, tmp_path):
+    """第 4 档（进程内编码）不经常驻服务，所以不依赖 llama_ready ——
+    但要能选、能存、不花额度（与第 3 档同为本地来源）。"""
+    quota_calls = Counter(fake_quota)
+    client, _ = make(quota_fn=quota_calls,
+                     settings=llama_settings(tmp_path, sock="/nonexistent/gate.sock"),
+                     saved_prefs=None)
+    body = client.get("/api/settings").get_json()
+    assert "comfyui_inproc" in body["valid_sources"]
+    r = client.post("/api/settings", json={"source": "comfyui_inproc", "comfy_url": COMFY_URL})
+    assert r.status_code == 200 and r.get_json()["source"] == "comfyui_inproc"
+    q = client.get("/api/quota").get_json()
+    assert q["source"] == "comfyui_inproc" and q["quota"] is None and quota_calls.calls == 0
+
+
+def test_第四档不在时不受llama_ready限制(make, tmp_path):
+    """第 4 档不看 socket，看的是核心 .so 在不在（节点自己判）。
+    服务不在时设置页不该把这一档按住 —— 那会让服务挂了和节点编没编两件事混成一团。"""
+    client, _ = make(settings=llama_settings(tmp_path, sock="/nonexistent/gate.sock"),
+                     saved_prefs="comfyui_inproc")
+    body = client.get("/api/settings").get_json()
+    assert body["source"] == "comfyui_inproc" and body["llama_ready"] is False
+
+
+def test_设置接口报第四档就绪状态(make, tmp_path, monkeypatch):
+    """第 4 档的就绪是核心 .so 在不在，与第 3 档的 socket 是两件事 ——
+    页面要能分别说清服务没起和产物没编，否则排查时两件事混成一团。"""
+    from tryon import settings as S
+
+    monkeypatch.setattr(S, "core_so_path", lambda: "/nonexistent/core.so")
+    client, _ = make(settings=llama_settings(tmp_path, sock="/nonexistent/gate.sock"))
+    body = client.get("/api/settings").get_json()
+    assert body["inproc_ready"] is False
+
+
+def test_第四档产物不在时保存要说人话(make, tmp_path, monkeypatch):
+    from tryon import settings as S
+
+    monkeypatch.setattr(S, "core_so_path", lambda: "/nonexistent/core.so")
+    client, _ = make(settings=llama_settings(tmp_path, sock="/nonexistent/gate.sock"))
+    r = client.post("/api/settings", json={"source": "comfyui_inproc", "comfy_url": COMFY_URL})
+    assert r.status_code == 400
+    assert "build.sh" in r.get_json()["message"]
+
+
+def test_设置页有第四档选项且认inproc_ready():
+    """界面不接这一档，节点编好了也没人选得到。
+    JS 侧按 inproc_ready 显示状态；但**不按住**它 —— 编没编由保存时报错说清，
+    与第 3 档不同（那个是服务状态，切过去就跑不了）。"""
+    root = Path(__file__).resolve().parent.parent / "static"
+    html = (root / "settings.html").read_text()
+    js = (root / "settings.js").read_text()
+    assert 'value="comfyui_inproc"' in html
+    assert "inproc_ready" in js
+    assert "inproc_ready" in (root / "settings.html").read_text() or "inproc" in js

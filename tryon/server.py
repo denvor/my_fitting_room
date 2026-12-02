@@ -15,6 +15,7 @@ from tryon.joblock import LOCK_NAME, try_acquire, who_holds, release
 from tryon.prefs import (
     DEFAULT_COMFY_URL,
     DEFAULT_SIZE,
+    INPROC_SOURCE,
     LLAMA_SOURCE,
     VALID_SIZES,
     VALID_SOURCES,
@@ -46,7 +47,7 @@ from tryon.records import (
     new_record_id,
     save_record,
 )
-from tryon.settings import Settings
+from tryon.settings import Settings, core_so_path
 
 # 套装那次是三张图（人像 + 上衣 + 裤子），每张接口上限 10MB：按三张留，不然 413 会把套装请求掐死
 MAX_BODY_BYTES = 36 * 1024 * 1024
@@ -130,6 +131,9 @@ def create_app(
                 # 第 3 档不是"用户想不想"的问题，是"这台机上取数服务在不在"的问题，
                 # 所以由服务端报状态、页面据此按住那一档（见 static/settings.js）
                 "llama_ready": settings.llama_ready,
+                # 第 4 档（进程内编码）的就绪是"核心 .so 编没编"，与第 3 档的 socket 是两件事。
+                # 分开报，页面才能分别说清"服务没起"和"产物没编"。
+                "inproc_ready": settings.inproc_ready,
                 "size": prefs.size,
                 "valid_sizes": list(VALID_SIZES),
             }
@@ -149,6 +153,15 @@ def create_app(
                 "这台机上取数服务（llama-gate）不在。装法：tools/llama_gate/llama-gate.service 拷到 "
                 "/etc/systemd/system/、llama-gate.env 拷到 /etc/llama-gate.env，然后 "
                 "`sudo systemctl enable --now llama-gate`。起起来再切，或者先留在本机 ComfyUI 这一档。",
+                400,
+            )
+        if source == INPROC_SOURCE and not settings.inproc_ready:
+            return _fail(
+                "settings",
+                f"第 4 档（进程内编码）的核心不在（{core_so_path()}）。装法：在 ComfyUI 那台机上跑 "
+                "tools/llama_gate/build.sh 编出 llama-gate-core.so，再把 comfy_nodes/"
+                "qwen21_inproc_encode.py 链进 ComfyUI 的 custom_nodes/ 并重启。"
+                "详见 docs/deploy-inproc.md。",
                 400,
             )
         if not _is_http_url(comfy_url):

@@ -10,6 +10,19 @@ COMPATIBLE_SUFFIX = "/compatible-mode/v1"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
+def core_so_path() -> str:
+    """第 4 档（进程内编码）的核心 .so 在哪 —— 在 **ComfyUI 那台机器**上。
+
+    与第 3 档的 socket 是两回事：那个探"服务在不在"，这个探"产物编没编"。
+    异机时用 .env 的 TRYON_INPROC_CORE_SO 指到 ComfyUI 那台的路径。
+    """
+    import os
+
+    return os.environ.get("TRYON_INPROC_CORE_SO") or str(
+        PROJECT_ROOT / "tools" / "llama_gate" / "bin" / "llama-gate-core.so"
+    )
+
+
 @dataclass(frozen=True)
 class Settings:
     endpoint: str
@@ -63,6 +76,15 @@ class Settings:
             return False
         finally:
             conn.close()
+
+    @property
+    def inproc_ready(self) -> bool:
+        """第 4 档（进程内编码）成不成立：**核心 .so 在不在**（ComfyUI 那台机上）。
+
+        与 `llama_ready` 是两件事：那个探服务 socket，这个探编译产物。
+        同机时默认路径就对；异机用 .env 的 TRYON_INPROC_CORE_SO 指过去。
+        """
+        return Path(core_so_path()).exists()
 
 
 class SettingsError(Exception):
