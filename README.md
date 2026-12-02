@@ -53,11 +53,12 @@ uv pip install --python .venv/bin/python -r requirements.txt   # 或任意 pip i
   它**不是逐位复现的那条**：同 seed 同输入出的是同构图的另一个细节版本（`>16` 的像素占 0.330%、PSNR 38.40，
   对照图与判读见 `docs/compare/llama-cond/index-live.html` 和测量文档 §23 / §24）。
   默认来源仍是 `comfyui`，这一档目前给人自己点着看差别用（换来的是每档快 1~2.3 秒，见上面那张表）。
-- **第四个来源 `comfyui_inproc`（编码核心载在 ComfyUI 进程里，不经常驻服务）**：跑一次
-  `tools/llama_gate/build.sh`（多出一个 `bin/llama-gate-core.so`），再把
-  `comfy_nodes/qwen21_inproc_encode.py` **链**进 ComfyUI 的 `custom_nodes/` 并重启。
+- **第四个来源 `comfyui_inproc`（编码核心载在 ComfyUI 进程里，不经常驻服务）**：
+  **打包即用** —— `python tools/llama_gate/make_bundle.py <目录>` 打出一个约 91 MB 的包
+  （节点 + 四个 Python 模块 + 核心 .so + llama.cpp 的六个库），拷到目标机跑 `python check.py`
+  自检，再链节点、配模型路径。**不要求目标机有 llama.cpp 检出、不要求编过库。**
   出图与第 3 档**逐位相同**（§30.5），少一个 systemd 单元与 socket；代价是 1K 慢约 1.5 秒
-  （720p/480p 基本打平，§30.6）。完整部署清单见 `docs/deploy-inproc.md`。
+  （720p/480p 基本打平，§30.6）。完整装法见 `docs/deploy-inproc.md`。
   默认来源仍是 `comfyui`。
 - **AMD 显卡那台还要设一个环境变量**：ComfyUI 在 AMD 上默认把 `torch.backends.cudnn.enabled` 设成 `False`
   （`comfy/model_management.py:486-490`，注释写的是"对 AMD 性能更好"）。在这条工作流上它正好踩中最疼的地方：

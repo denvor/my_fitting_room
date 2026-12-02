@@ -1,117 +1,127 @@
 # 部署第 4 档（进程内编码节点）
 
 第 4 档把 llama.cpp 的编码核心载进 ComfyUI 进程，**不需要常驻服务**。
-与第 3 档（llama-gate 服务）的关系见 `docs/comfyui-measurements.md` §30 —— 那里记着实测：
+与第 3 档（llama-gate 服务）的关系见 `docs/comfyui-measurements.md` §30——
 两档出图逐位相同，第 4 档 1K 慢约 1.5 秒但少一个受管进程。
 
-两档**可以共存**：同一份 llama.cpp、同一份 gguf，`build.sh` 一次出两个产物。
+**目标形态：打一个包，拷到另一台机器就能用**（同架构 AMD 卡 + 装好 ROCm）。
+不要求目标机上有 llama.cpp 检出、不要求编过库。
 
-## 一、构建
-
-前提：一台有 AMD 卡的机器，ROCm 装好，llama.cpp 检出在 `~/work/llama/llama.cpp`
-（换位置用 `LLAMA_ROOT=...` 指定）。
+## 一、在构建机上打包
 
 ```bash
 cd /home/denvor/work/qwen-image
-tools/llama_gate/build.sh
+tools/llama_gate/build.sh          # 先编出核心（首次，几十分钟）
+python tools/llama_gate/make_bundle.py /tmp/inproc-bundle
 ```
 
-脚本做四件事（**幂等**，可以反复跑）：
+包约 **91 MB**，内容：
 
-1. 给 `~/work/llama/llama.cpp/src/models/qwen3vl.cpp` 打补丁
-   （`tools/llama_gate/qwen3vl-prenorm.patch`，**3 行**）。补丁没进 llama.cpp 的 git，
-   一次 `git checkout` 就没了，而编译产物还在 —— 脚本每次跑都检查，打不上就报错退出。
-2. 需要时编 llama.cpp 库（ROCm，`build.sh` 内部，可能要几十分钟）。
-   库已存在且比源码新就跳过。
-3. 编 `bin/llama-gate`（服务，第 3 档用）。
-4. 编 `bin/llama-gate-core.so`（进程内核心，**第 4 档用**）。
-
-参数：
-
-| 参数 | 什么时候用 |
-|---|---|
-| （无） | 标准：补丁 + 按需编库 + 编两个产物 |
-| `--skip-lib` | 库已编好，只重编产物（库比源码旧会被拒绝，防止链到旧库） |
-| `--rebuild-lib` | **换 ROCm 版本 / 换 llama.cpp 版本之后**强制重编库 |
-
-**产物不自包含**：RUNPATH 指向 `$LLAMA_ROOT/build/bin`，那儿的
-`libllama` / `libmtmd` / `libggml*` 被删或挪走，节点会报"核心导不进来"。
-
-## 二、部署节点
-
-节点是**符号链接**进 ComfyUI 的 `custom_nodes/`，不是复制 ——
-复制会漂移（§29 已经因为节点副本落后过一次，表现是 `ValueError: too many values to unpack`）：
-
-```bash
-ln -sfn /home/denvor/work/qwen-image/comfy_nodes/qwen21_inproc_encode.py \
-           /home/denvor/work/ComfyUI/custom_nodes/qwen21_inproc_encode.py
-pm2 restart comfyui
+```
+inproc-bundle/
+├── check.py                       自检（拷过去先跑这个）
+├── README.md                      装法
+├── custom_nodes/
+│   └── qwen21_inproc_encode.py    节点
+└── tools/llama_gate/
+    ├── llama_core.py              核心的 Python 封装
+    ├── keep_rows.py               切行规则
+    ├── prompt_build.py            媒体标记拼接
+    ├── gate_client.py             被 llama_core 借 check_rows 用
+    ├── bin/llama-gate-core.so     核心
+    └── lib/                       llama.cpp 的六个库（含符号链接）
 ```
 
-**改仓库里的源文件后必须清 pyc**：符号链接下 Python 会按链接那侧的 mtime 判断缓存失效，
-改了源文件 ComfyUI 可能一直跑旧版（症状：日志里的行号/路径是旧的）。
+**为什么不是一个文件**：节点还 import `tools/llama_gate/` 下四个模块（靠 `repo_root`
+进 sys.path 拿），核心 .so 又链 llama.cpp 的六个库。只拷节点那一个字，
+换台机器就是 `ModuleNotFoundError` / `cannot open shared object`——
+而这些错往往只在 ComfyUI 的 stderr 里，用户看到的是"图坏了"。
 
-```bash
-rm -f /home/denvor/work/ComfyUI/custom_nodes/__pycache__/qwen21_inproc*.pyc
-pm2 restart comfyui
-```
+## 二、构建机上的前提
 
-## 三、模型路径
-
-节点按 `环境变量` → `/etc/llama-gate.env` → 硬路径兜底 的顺序取 gguf / mmproj：
-
-```bash
-# 与第 3 档服务同一个文件（systemd 的 EnvironmentFile）
-sudo cp tools/llama_gate/llama-gate.env /etc/llama-gate.env
-sudo chmod 644 /etc/llama-gate.env
-```
-
-ComfyUI 进程里**没有** `LLAMA_GATE_*` 环境变量（那是 systemd 给服务设的），
-所以实际生效的是 `/etc/llama-gate.env`。文件不在则回落到脚本里的硬路径
-（`~/work/models/unsloth/...`）—— 换机器必须改这两处之一。
-
-## 四、验证
-
-```bash
-# 1. 节点注册上了
-curl -s http://127.0.0.1:8188/object_info/TextEncodeQwenImage21Inproc | head -c 100
-
-# 2. 应用认这一档（返回里要有 comfyui_inproc 与 inproc_ready）
-curl -s http://127.0.0.1:8000/api/settings      # 要登录，浏览器里看更直接
-
-# 3. 设置页里选「本机 ComfyUI · llama.cpp 编码（进程内）」，副标会写核心在不在
-# 4. 真跑一发
-bench/bench_comfy.py full 1k -n 1 --encoder inproc
-```
-
-已验证：`valid_sources` 四个、`inproc_ready=True`、切到 `comfyui_inproc` 存得进去。
-
-产物不在时的行为：**降级**读 `cond_path`（与第 3 档同一条路），报人话 ——
-`进程内编码核心不在（…），也没填 cond_path。跑 tools/llama_gate/build.sh 编出来…`。
-不是崩，也不会静默用错的东西。
-
-## 五、换机器清单
-
-按顺序检查，缺哪一项的表现写在后面：
-
-| 项 | 怎么确认 | 缺了会怎样 |
+| 前提 | 怎么确认 | 缺了会怎样 |
 |---|---|---|
 | ROCm 装好 | `rocm-smi` 有输出 | 编不了库 |
-| llama.cpp 检出 | `ls ~/work/llama/llama.cpp/build.sh` | `build.sh` 报错退出 |
-| 编过（有产物） | `ls tools/llama_gate/bin/llama-gate-core.so` | 节点报"核心不在" |
-| 库在 RUNPATH 上 | `ldd tools/llama_gate/bin/llama-gate-core.so \| grep libllama` 指向存在的路径 | 加载时报 `cannot open shared object` |
-| 模型文件在 | `ls <gguf 路径>` | 核心报"模型载不动" |
-| `/etc/llama-gate.env` 路径对 | `grep GGUF /etc/llama-gate.env` | 回落到硬路径，多半不对 |
-| 节点已链进 custom_nodes | `ls -l ComfyUI/custom_nodes/qwen21_inproc_encode.py` | 图里发的那颗节点 ComfyUI 不认识 |
-| pyc 已清（改过源码后） | 见第二节 | 跑旧版，排查很耗时 |
+| llama.cpp 检出在 `~/work/llama/llama.cpp` | `ls ~/work/llama/llama.cpp/build.sh` | `build.sh` 报错退出（换位置用 `LLAMA_ROOT=...`） |
+| C++ 工具链 | `g++ --version`、`cmake --version` | 编不了 |
 
-## 六、回退
+`build.sh` 做四件事：打补丁（`qwen3vl-prenorm.patch`，3 行，**幂等**）→ 按需编库（ROCm）
+→ 编服务 → 编核心。补丁没进 llama.cpp 的 git，一次 `git checkout` 就没了，
+而编译产物还在——脚本每次跑都检查，打不上就退出。
+
+**换 ROCm / 换 llama.cpp 版本后要 `--rebuild-lib`**，否则链的是旧库。
+
+## 三、拷到目标机，三步
+
+```bash
+scp -r /tmp/inproc-bundle 目标机:/opt/
+# 目标机上：
+cd /opt/inproc-bundle
+python check.py                     # 1. 自检：库齐不齐、核心能不能加载
+```
+
+自检过了之后：
+
+```bash
+# 2. 链节点进 ComfyUI（链，不要拷 —— 拷两份会漂移）
+ln -sfn /opt/inproc-bundle/custom_nodes/qwen21_inproc_encode.py \
+           <ComfyUI>/custom_nodes/qwen21_inproc_encode.py
+pm2 restart comfyui
+
+# 3. 模型路径：节点按 环境变量 > /etc/llama-gate.env > 硬路径兜底 找
+grep GGUF /etc/llama-gate.env
+```
+
+图里 `repo_root` 填 `/opt/inproc-bundle`（节点靠它进 sys.path 拿 `tools/llama_gate/`），
+`gguf` / `mmproj` 留空走 `/etc/llama-gate.env`。
+
+## 四、自检脚本查什么
+
+`check.py` 四件事，任一不过都给非 0 退出码：
+
+1. 六个库齐不齐（含符号链接指向的实体）
+2. 核心 .so 在不在
+3. 核心**能不能被 ctypes 加载**（库缺了会卡在这）
+4. 节点与它 import 的四个模块齐不齐
+
+为什么要有它：缺库时 ComfyUI 的报错只在自己 stderr 里。先跑一次自检，问题当场指出来。
+
+## 五、两条硬约束（拷之前要知道）
+
+1. **架构要相同**。库是按 gfx1151（RDNA 3.5）编的，换架构（比如 RDNA 4）必须在那台机
+   重跑 `build.sh`，包不能直接用。
+2. **目标机要有 ROCm**。`libggml-hip.so` 要 HIP 运行时（`libamdhip64` / `libhipblas` /
+   `librocblas`，这些由 ROCm 提供，不在包里）。
+
+包内那六个库只互相依赖（实测），所以是自包含的。核心 .so 的 RUNPATH 仍指着构建机的
+绝对路径，但节点在加载前会**显式预载包内 `lib/` 里的依赖**（`LD_LIBRARY_PATH` 在进程内
+改无效——glibc 只在进程启动时读一次，实测过），所以 RUNPATH 失效不影响。
+
+## 六、改包里的文件后
+
+Python 在符号链接下可能按链接那侧的 mtime 判断缓存失效——改了源码记得清 pyc：
+
+```bash
+rm -f <ComfyUI>/custom_nodes/__pycache__/qwen21_inproc*.pyc
+pm2 restart comfyui
+```
+
+症状是"日志里的行号/路径是旧的"，而文件明明已经改了——看到这个先清 pyc。
+
+## 七、回退
 
 第 4 档**没有改默认来源**（仍是 `comfyui` = 第 2 档），所以"回退"就是不选它：
 
 ```bash
-rm /home/denvor/work/ComfyUI/custom_nodes/qwen21_inproc_encode.py
+rm <ComfyUI>/custom_nodes/qwen21_inproc_encode.py
 pm2 restart comfyui
 ```
 
 应用侧把来源选回 `comfyui` 即可，不需要重编任何东西。
+
+## 八、验证过什么
+
+- 打包 → 自检 → 挪走构建机的全部六个库 → **只用包内 `lib/` 把模型载起来**（n_embd=4096）。
+  这是"拷贝即用"的硬证据。
+- 第 4 档与第 3 档出图**逐位相同**（480p 0/307200、1K 0/1769472 像素不同，单像素最大 0）。
+- 427 passed；gpu 标记的 5 条真机用例另过。

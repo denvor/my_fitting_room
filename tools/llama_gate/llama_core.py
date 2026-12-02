@@ -20,6 +20,7 @@
 import ctypes
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from tools.llama_gate.gate_client import check_rows
 
@@ -49,11 +50,66 @@ class CoreHandle:
         return self.handle != 0 and not self.closed
 
 
-def _load_lib(so_path: str):
+def _here() -> Path:
+    return Path(__file__).resolve().parent
+
+
+def lib_dir() -> Path | None:
+    """llama.cpp 的六个库在哪；**没有包内库就返回 None**（开发机形态）。
+
+    两种形态：
+      · 部署包：库在 `lib/`，拷过来就能用（`make_bundle.py` 打的）
+      · 开发机：库在 llama.cpp 的 `build/bin`，靠核心 .so 的 RUNPATH 找，包内没有 `lib/`
+
+    返回 None 时**不预载** —— 让 RUNPATH 走它原来的路，与部署前行为一致。
+    """
+    for cand in (_here() / "lib", _here() / "bin"):
+        if (cand / "libllama.so.1").exists():
+            return cand
+    return None
+
+
+# 依赖顺序：被依赖的先载。这六个只互相依赖（实测），所以这样能全部解析掉。
+_DEPS = ("libggml-base.so.1", "libggml-cpu.so.1", "libggml-hip.so.1",
+         "libggml.so.1", "libllama.so.1", "libmtmd.so.1")
+
+
+def _preload_deps(d: Path) -> list[str]:
+    """把包内的库显式载进进程（RTLD_GLOBAL），让核心的 RUNPATH 找不到原路径时也能解析。
+
+    为什么必须这样：核心的 RUNPATH 指着**编译那台机**的绝对路径
+    （实测 `/home/denvor/work/llama/llama.cpp/build/bin`）。拷到别的机器那条路径不存在，
+    而 `LD_LIBRARY_PATH` 只在进程启动时读一次 —— 进程内改 `os.environ` 无效（实测）。
+    所以只能自己按顺序把依赖载进来。
+    """
+    missing = []
+    for name in _DEPS:
+        p = d / name
+        if not p.exists():
+            missing.append(name)
+            continue
+        try:
+            ctypes.CDLL(str(p), mode=ctypes.RTLD_GLOBAL)
+        except OSError as e:
+            raise CoreNotLoaded(f"库载不动：{p} —— {e}") from e
+    if missing:
+        raise CoreNotLoaded(
+            f"包里的库不全：缺 {'、'.join(missing)}（在 {d}）。"
+            f"重新打一次包：python tools/llama_gate/make_bundle.py <目录>"
+        )
+    return list(_DEPS)
+
+
+def _load_lib(so_path: str, preload: bool = True):
     if not os.path.exists(so_path):
         raise CoreNotLoaded(
             f"进程内编码核心不在（{so_path}）。先跑 tools/llama_gate/build.sh 编出来。"
         )
+    if preload:
+        d = lib_dir()
+        if d is not None:
+            _preload_deps(d)
+        # d 是 None = 开发机形态（库靠 RUNPATH 在 llama.cpp 的 build/bin），不预载
     lib = ctypes.CDLL(so_path)
     lib.core_open.restype = ctypes.c_int64
     lib.core_open.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int,
