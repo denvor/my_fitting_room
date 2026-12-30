@@ -121,3 +121,29 @@ def test_第四档就绪看核心so在不在_不看socket(tmp_path):
         assert fake.inproc_ready is True
     finally:
         S.core_so_path = orig
+
+
+def test_第四档异机信配置_不看应用本机的核心文件(tmp_path, monkeypatch):
+    """应用与 ComfyUI 异机时，核心 .so 在 ComfyUI 那台，应用这台看不到文件。
+    这时设 TRYON_INPROC_REMOTE=1 就信配置（与第 3 档的 TRYON_LLAMA_REMOTE 一个道理），
+    否则设置页永远报"核心不在"，第 4 档根本选不了。"""
+    from tryon import settings as S
+
+    p = tmp_path / ".env"
+    p.write_text(
+        "OPENAI_URL=https://x/compatible-mode/v1\nAPI_KEY=k\nMODEL=m\nTRYON_INPROC_REMOTE=1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(S, "core_so_path", lambda: "/nonexistent/core.so")
+    s = load_settings(p)
+    assert s.inproc_remote is True and s.inproc_ready is True
+
+
+def test_第四档没设异机时仍探核心文件(tmp_path, monkeypatch):
+    from tryon import settings as S
+
+    p = tmp_path / ".env"
+    p.write_text("OPENAI_URL=https://x/compatible-mode/v1\nAPI_KEY=k\nMODEL=m\n", encoding="utf-8")
+    monkeypatch.setattr(S, "core_so_path", lambda: "/nonexistent/core.so")
+    s = load_settings(p)
+    assert s.inproc_remote is False and s.inproc_ready is False

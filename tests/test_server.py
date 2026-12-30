@@ -872,3 +872,16 @@ def test_设置页有第四档选项且认inproc_ready():
     assert 'value="comfyui_inproc"' in html
     assert "inproc_ready" in js
     assert "inproc_ready" in (root / "settings.html").read_text() or "inproc" in js
+
+
+def test_第四档异机时保存不探应用本机的核心(make, monkeypatch):
+    """生产上应用与 ComfyUI 异机：应用这台没有 llama-gate-core.so。
+    设了 TRYON_INPROC_REMOTE 后，设置页保存第 4 档不能被"核心不在"拦住。"""
+    from tryon import settings as S
+
+    monkeypatch.setattr(S, "core_so_path", lambda: "/nonexistent/core.so")
+    s = Settings(endpoint="https://example.test/generation", api_key="k", model="m",
+                 comfy_url=COMFY_URL, inproc_remote=True)
+    client, _ = make(settings=s)
+    r = client.post("/api/settings", json={"source": "comfyui_inproc", "comfy_url": COMFY_URL})
+    assert r.status_code == 200 and r.get_json()["source"] == "comfyui_inproc"

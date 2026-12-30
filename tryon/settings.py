@@ -50,6 +50,8 @@ class Settings:
     llama_gate_sock: str = "/run/llama-gate/gate.sock"
     # ComfyUI 在远端时设 True（.env 的 TRYON_LLAMA_REMOTE）：服务在那一台，应用连的是自己的机器
     llama_remote: bool = False
+    # ComfyUI 在远端时，第 4 档的核心也在那一台，应用这台看不到文件（.env 的 TRYON_INPROC_REMOTE）
+    inproc_remote: bool = False
 
     @property
     def llama_ready(self) -> bool:
@@ -82,8 +84,11 @@ class Settings:
         """第 4 档（进程内编码）成不成立：**核心 .so 在不在**（ComfyUI 那台机上）。
 
         与 `llama_ready` 是两件事：那个探服务 socket，这个探编译产物。
-        同机时默认路径就对；异机用 .env 的 TRYON_INPROC_CORE_SO 指过去。
+        同机时默认路径就对；异机（inproc_remote）信配置 —— 核心在 ComfyUI 那台，
+        应用这台看不到它的文件，探了只会误禁用；真缺的话节点在那一台会报。
         """
+        if self.inproc_remote:
+            return True
         return Path(core_so_path()).exists()
 
 
@@ -151,4 +156,7 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
     # ComfyUI 在远端时应用连不到服务（在那一台），llama_ready 改成信配置
     if values.get("TRYON_LLAMA_REMOTE", "").lower() in ("1", "true", "yes"):
         base = replace(base, llama_remote=True)
+    # 第 4 档同理：核心 .so 在 ComfyUI 那台，异机时应用看不到，信配置
+    if values.get("TRYON_INPROC_REMOTE", "").lower() in ("1", "true", "yes"):
+        base = replace(base, inproc_remote=True)
     return base

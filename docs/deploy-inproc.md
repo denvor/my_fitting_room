@@ -77,6 +77,11 @@ pm2 restart comfyui
 **不读 `/etc/llama-gate.env`** —— 那是第 3 档常驻服务的 systemd 配置，
 节点与它解耦，装第 4 档不需要建任何系统级文件。
 
+**应用与 ComfyUI 异机时**：核心 .so 在 ComfyUI 那台，应用这台看不到它的文件。
+在应用的 `.env` 加 `TRYON_INPROC_REMOTE=1`（与第 3 档的 `TRYON_LLAMA_REMOTE=1` 同理），
+设置页才肯让保存第 4 档；不设的话会一直报"核心不在"。
+节点本体的 `gguf` / `mmproj` 仍按上面那条走（节点所在机器）。
+
 已真机验过：从 `custom_nodes/qwen_inproc/` 执行、用它自己目录里的核心与库出图成功
 （12.64 秒，含载模型）。
 

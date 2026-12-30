@@ -161,6 +161,7 @@ def create_app(
                 f"第 4 档（进程内编码）的核心不在（{core_so_path()}）。装法：在 ComfyUI 那台机上跑 "
                 "tools/llama_gate/build.sh 编出 llama-gate-core.so，再把 comfy_nodes/"
                 "qwen21_inproc_encode.py 链进 ComfyUI 的 custom_nodes/ 并重启。"
+                "若 ComfyUI 在另一台机、核心也在那台，应用这台看不到文件：在 .env 加 TRYON_INPROC_REMOTE=1。"
                 "详见 docs/deploy-inproc.md。",
                 400,
             )

@@ -32,7 +32,8 @@ uv pip install --python .venv/bin/python -r requirements.txt   # 或任意 pip i
   **这两条是 ComfyUI 那台机器上的路径**，异机部署要填 ComfyUI 那台的，不是应用这台的）、
   `TRYON_LLAMA_GATE_SOCK`（取数服务的 socket，缺省 `/run/llama-gate/gate.sock`）、
   `TRYON_LLAMA_REMOTE`（`1` = ComfyUI 在远端：服务在那一台，应用连不到，第 3 档改成信配置、不禁用）、
-  `TRYON_INPROC_CORE_SO`（第 4 档的核心 .so 在哪，缺省本 repo 的 `tools/llama_gate/bin/`；异机时填 ComfyUI 那台的路径）。
+  `TRYON_INPROC_REMOTE`（`1` = ComfyUI 在远端：第 4 档的核心 .so 也在那一台，应用看不到文件，改成信配置）、
+  `TRYON_INPROC_CORE_SO`（第 4 档的核心 .so 在哪，缺省本 repo 的 `tools/llama_gate/bin/`；同机或能看见文件时才用）。
   这几个只是默认值，设置页里存的值优先。
 - **走本机 ComfyUI 这条（也就是缺省来源）要多装一个节点**：把 `comfy_nodes/qwen21_posonly_encode.py` 拷进
   ComfyUI 的 `custom_nodes/` 目录，然后**重启 ComfyUI** —— 自定义节点只在启动时加载。图里发的编码节点就是它：
