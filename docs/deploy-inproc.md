@@ -33,7 +33,7 @@ inproc-bundle/
 ```
 
 **为什么必须这么多东西**：节点不是一个文件 —— 它还 import `tools/llama_gate/` 下四个模块
-（靠 `repo_root` 进 sys.path 拿），核心 .so 又链 llama.cpp 的六个库。
+（按自己的位置找到包根后加进 sys.path 拿），核心 .so 又链 llama.cpp 的六个库。
 只拷节点那一个字，换台机器就是 `ModuleNotFoundError` / `cannot open shared object`，
 而这些错往往只在 ComfyUI 的 stderr 里，用户看到的是"图坏了"。
 
@@ -61,17 +61,21 @@ python check.py                                     # 1. 自检：库齐不齐�
 cp -r qwen_inproc /opt/ComfyUI/custom_nodes/        # 2. 整个拷进 custom_nodes
 rm -f /opt/ComfyUI/custom_nodes/__pycache__/qwen_inproc*.pyc
 pm2 restart comfyui
-grep GGUF /etc/llama-gate.env                       # 3. 模型路径对不对
+# 3. 填模型路径：节点上填 gguf / mmproj，或在启动 ComfyUI 前 export
+#    LLAMA_GATE_GGUF=...  LLAMA_GATE_MMPROJ=...
 ```
 
 **就一个目录**：`custom_nodes/qwen_inproc/` 里含节点、四个模块、核心、六个库。
-不依赖包外任何位置。
+不依赖包外任何位置（模型 gguf / mmproj 除外 —— 它们在节点输入或环境变量里给）。
 
 图里的 `repo_root` / `core_so` / `lib_dir` **留空即可** —— 节点按自己的位置
 （`custom_nodes/qwen_inproc/`）自动找到同级 `tools/llama_gate/{bin,lib}/`。
 要手填的话三项都指 `/opt/ComfyUI/custom_nodes/qwen_inproc` 下的对应位置。
 
-`gguf` / `mmproj` 留空走 `/etc/llama-gate.env`。
+`gguf` / `mmproj`：图里没填时读 ComfyUI 进程的环境变量 `LLAMA_GATE_GGUF` /
+`LLAMA_GATE_MMPROJ`（启动前 export）；都没有就报错，要人填。
+**不读 `/etc/llama-gate.env`** —— 那是第 3 档常驻服务的 systemd 配置，
+节点与它解耦，装第 4 档不需要建任何系统级文件。
 
 已真机验过：从 `custom_nodes/qwen_inproc/` 执行、用它自己目录里的核心与库出图成功
 （12.64 秒，含载模型）。

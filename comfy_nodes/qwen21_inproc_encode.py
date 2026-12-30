@@ -20,9 +20,12 @@
 于是"托管接口""降级判断"这类不依赖 GPU 的逻辑根本没法测（这个坑今天踩过）。
 """
 
+import importlib
 import math
 import os
 import sys
+import types
+import uuid
 
 def _core_candidates(here: str):
     """核心 .so 与库目录的可能位置，按部署形态排。
@@ -63,6 +66,33 @@ def _find_lib_dir() -> str:
     return os.path.normpath(_core_candidates(here)[0][1])
 
 
+def _repo_root_candidates(here: str):
+    """核心模块（`tools/llama_gate`）可能所在的包根，与 `_core_candidates` 同一套形态判断。"""
+    return (here, os.path.normpath(os.path.join(here, "..")))
+
+
+def _default_repo_root() -> str:
+    """自动找 `tools/llama_gate` 的包根：自包含包 = 节点所在目录，仓库直跑 = 上一级。
+
+    这是"节点拷进 ComfyUI 就完事"的关键一步：`_core_modules` 要能 `import tools.llama_gate`，
+    而 ComfyUI 加载自定义节点时**不会**把节点目录放进 `sys.path`（实测：指错位置直接报
+    `No module named 'tools'`）。所以包根必须自己按 `__file__` 推出来，不能靠图里填项目路径 ——
+    否则换一台没有那个项目目录的机器，节点就废了。
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    for root in _repo_root_candidates(here):
+        if os.path.isdir(os.path.join(root, "tools", "llama_gate")):
+            return root
+    return _repo_root_candidates(here)[0]
+
+
+def _default_work_dir() -> str:
+    """中转 PNG 的落点（空值时）：系统临时目录，跟项目、跟机器都对不上谁。"""
+    import tempfile
+
+    return os.path.join(tempfile.gettempdir(), "llama-cond")
+
+
 # 进程内核心常驻时占的显存（实测 11.87 GB 峰值；报这个数给 ComfyUI 的账本用）。
 CORE_VRAM_BYTES = 11_870_000_000
 
@@ -74,10 +104,19 @@ _OVERRIDE: dict[str, str] = {}
 
 
 def set_core_paths(core_so: str, lib_dir: str = "") -> None:
-    """设定核心 .so 与库目录（节点每次执行时按图里的输入调）。"""
-    _OVERRIDE["core_so"] = core_so
+    """设定核心 .so 与库目录（节点每次执行时按图里的输入调）。
+
+    空串 = 清掉上一次的覆盖，回到按 `__file__` 自动探测 ——
+    不清的话上一次图里带的 lib_dir 会粘住，下一次留空反而还在用旧路径。
+    """
+    if core_so:
+        _OVERRIDE["core_so"] = core_so
+    else:
+        _OVERRIDE.pop("core_so", None)
     if lib_dir:
         _OVERRIDE["lib"] = lib_dir
+    else:
+        _OVERRIDE.pop("lib", None)
 
 
 def reset_core_paths() -> None:
@@ -98,9 +137,10 @@ def lib_dir() -> str:
     d = _find_lib_dir()
     if os.path.isdir(d):
         return d
-    from tools.llama_gate import llama_core
-
-    got = llama_core.lib_dir()
+    try:
+        got = _core_modules("")[0].lib_dir()
+    except Exception:  # noqa: BLE001
+        return ""
     return str(got) if got is not None else ""
 
 
@@ -110,51 +150,42 @@ def inproc_available() -> bool:
 
 
 def _core_modules(repo_root):
-    """把 repo 里的核心模块请进本进程（与第 3 档同一个手法）。"""
-    if repo_root not in sys.path:
-        sys.path.append(repo_root)
-    try:
-        from tools.llama_gate import llama_core
-        from tools.llama_gate.keep_rows import kept_row_index
-        from tools.llama_gate.prompt_build import media_prompt
-    except Exception as e:  # noqa: BLE001
-        raise RuntimeError(f"进程内编码模块导不进来（repo_root={repo_root}）：{e}") from e
-    return llama_core, kept_row_index, media_prompt
+    """把核心模块请进本进程。
 
-
-_ENV_FILE = "/etc/llama-gate.env"
-# 换机器时 /etc/llama-gate.env 不在的兜底（与服务版 llama-gate.env 里那份同一个值）。
-_FALLBACK_GGUF = "/home/denvor/work/models/unsloth/Qwen3-VL-8B-Instruct-1M-UD-Q8_K_XL.gguf"
-_FALLBACK_MMPROJ = "/home/denvor/work/models/unsloth/mmproj-Qwen3-VL-8B-BF16.gguf"
-
-
-def _read_env_file(path=None):
-    """读 systemd 那份 EnvironmentFile（`KEY=value` 逐行）。
-
-    ComfyUI 进程里**没有** LLAMA_GATE_* —— 那是 systemd 给 llama-gate 服务设的。
-    节点与服务必须是同一个模型来源，否则"图上填的路径"和"实际载的"对不上。
+    `repo_root` 留空 = 按节点位置自动找（见 `_default_repo_root`）。
+    加载时用一个私有包名（`_qwen_inproc_llama_gate`）而不是全局顶层 `tools`：
+    别的自定义节点也可能有 `tools` 目录，走 `sys.path` 的话会互相撞名。
     """
-    if path is None:
-        path = _ENV_FILE
-    out = {}
+    root = (repo_root or "").strip() or _default_repo_root()
+    base = os.path.join(root, "tools", "llama_gate")
+    pkg_name = "_qwen_inproc_llama_gate"
+    existing = sys.modules.get(pkg_name)
+    want = [base]
+    if existing is None or list(getattr(existing, "__path__", [])) != want:
+        for name in [n for n in sys.modules if n == pkg_name or n.startswith(pkg_name + ".")]:
+            del sys.modules[name]
+        pkg = types.ModuleType(pkg_name)
+        pkg.__path__ = want
+        pkg.__package__ = pkg_name
+        sys.modules[pkg_name] = pkg
     try:
-        with open(path) as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                out[k.strip()] = v.strip().strip('"')
-    except OSError:
-        pass
-    return out
+        llama_core = importlib.import_module(pkg_name + ".llama_core")
+        keep_rows = importlib.import_module(pkg_name + ".keep_rows")
+        prompt_build = importlib.import_module(pkg_name + ".prompt_build")
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"进程内编码模块导不进来（repo_root={root}）：{e}") from e
+    return llama_core, keep_rows.kept_row_index, prompt_build.media_prompt
 
 
 def _default_model_paths():
-    """gguf / mmproj：环境变量 > /etc/llama-gate.env > 硬路径兜底。"""
-    env = _read_env_file()
-    return (os.environ.get("LLAMA_GATE_GGUF") or env.get("LLAMA_GATE_GGUF") or _FALLBACK_GGUF,
-            os.environ.get("LLAMA_GATE_MMPROJ") or env.get("LLAMA_GATE_MMPROJ") or _FALLBACK_MMPROJ)
+    """gguf / mmproj 的缺省来源：ComfyUI 进程自己的环境变量（启动前 export）。
+
+    不读系统里那份服务配置（那是第 3 档常驻服务的 systemd 文件，不是本节点的安装前提），
+    更不写死任何人的 home 路径（换台机就是错的）。图里填了就用图里的；
+    没填才看环境变量；都没有就返回空串，由 execute 报人话要人填。
+    """
+    return (os.environ.get("LLAMA_GATE_GGUF", ""),
+            os.environ.get("LLAMA_GATE_MMPROJ", ""))
 
 
 # --- 进程内常驻句柄 ---
@@ -196,13 +227,15 @@ def _load_cond_pt(cond_path):
 
 
 class InprocCoreModel:
-    """给 ComfyUI 托管的模型对象 —— 照 `comfy_extras/nodes_lt_upsampler.py` 那个模板。
+    """给 ComfyUI 托管的模型对象（鸭子类型，够 ModelPatcher 那套接口用）。
 
-    ComfyUI 的 `free_memory()` 靠 `model_size` / `loaded_size` / `model_unload` 决定挤谁。
-    少了 `model_unload`，那 11.87 GB 在 ComfyUI 里永远占着 —— 显存紧张时没人能把它挤下去。
-    `loaded_size()` 报**真实占用**（载了才报大数），没载时报 0，
-    否则 ComfyUI 会以为显存被吃光而拒绝加载别的模型。
+    **必须经 `comfy.model_management.load_models_gpu([model])` 登记** —— 只有进了
+    `current_loaded_models`，`free_memory()` 在显存紧张时才会调它的 `model_unload`/`detach`。
+    没登记的话，接口写得再全也是摆设：那 11.87 GB 只有进程退出才释放。
     """
+
+    # LoadedModel 读 `model.parent` 判断要不要挂父模型终结器；我们不是克隆出来的。
+    parent = None
 
     def __init__(self, gguf, mmproj, n_ctx=8192, n_batch=4096, repo_root=""):
         self.gguf = gguf
@@ -211,41 +244,95 @@ class InprocCoreModel:
         self.n_batch = n_batch
         self.repo_root = repo_root
         self.handle = None
+        self.clone_base_uuid = uuid.uuid4()
 
     # --- ComfyUI 托管接口 ---
     def model_size(self):
-        return CORE_VRAM_BYTES if self.handle is not None else 0
+        """模型**总量**（不随载放变）。ComfyUI 靠它预算显存，未载时也要报真实大小。"""
+        return CORE_VRAM_BYTES
 
     def loaded_size(self):
+        """当前占着多少 —— 载了才报大数，没载报 0，否则 ComfyUI 会以为显存被吃光。"""
         return CORE_VRAM_BYTES if self.handle is not None else 0
 
-    def is_dynamic(self):
-        """不是动态模型：不走 ComfyUI 的按需上下 GPU，我们自己管载放。"""
-        return False
-
-    def model_unload(self, memory_to_free=None, unpatch_weights=True):
-        """放掉核心。幂等 —— ComfyUI 可能对没载的模型也调一次（清理路径）。"""
-        del memory_to_free, unpatch_weights
-        if self.handle is None:
-            return False
-        try:
-            from tools.llama_gate import llama_core
-
-            llama_core.core_close(self.handle)
-        finally:
-            self.handle = None
-        return True
-
+    @property
     def load_device(self):
         import comfy.model_management
 
         return comfy.model_management.get_torch_device()
 
+    @property
+    def offload_device(self):
+        import torch
+
+        return torch.device("cpu")
+
+    @property
+    def model(self):
+        """LoadedModel 用 `model.model` 拿真实模型（做 weakref/日志/相等比较），指回自己。"""
+        return self
+
+    def is_dynamic(self):
+        """不是动态模型：不走 ComfyUI 的按需上下 GPU。"""
+        return False
+
+    def is_clone(self, other):
+        return False
+
+    def current_loaded_device(self):
+        return self.load_device if self.handle is not None else self.offload_device
+
+    def model_patches_models(self):
+        return []
+
+    def model_dtype(self):
+        return None
+
+    def model_patches_to(self, device):
+        return None
+
+    def lowvram_patch_counter(self):
+        return 0
+
+    def loaded_ram_size(self):
+        return 0
+
+    def model_unload(self, memory_to_free=None, unpatch_weights=True):
+        """放掉核心。幂等 —— ComfyUI 可能对没载的模型也调一次（清理路径）。
+
+        返回 True = 确实是这一次放掉的（LoadedModel.model_unload 靠这个判断成没成）。
+        """
+        del memory_to_free, unpatch_weights
+        if self.handle is None:
+            return False
+        try:
+            llama_core = _core_modules(self.repo_root)[0]
+            llama_core.core_close(self.handle)
+        finally:
+            self.handle = None
+        return True
+
+    def detach(self, unpatch_all=True):
+        """ComfyUI 的 `free_memory()` 真正调的是这个（经 LoadedModel.model_unload）。"""
+        del unpatch_all
+        self.model_unload()
+        return self
+
+    def partially_load(self, device_to, extra_memory=0, force_patch_weights=False):
+        """ComfyUI 的模型加载三段式走到这里：载核心，回"这次载了多少字节"。"""
+        del device_to, extra_memory, force_patch_weights
+        self._core_open()
+        return self.loaded_size()
+
+    def partially_unload(self, device_to, memory_to_free=0, force_patch_weights=False):
+        """切不动（ggml 那一整块是一次载的）：回 0，让 LoadedModel 走整块 detach。"""
+        del device_to, memory_to_free, force_patch_weights
+        return 0
+
     # --- 编码 ---
-    def ensure_loaded(self):
-        if self.handle is not None:
-            return
-        from tools.llama_gate import llama_core
+    def _core_open(self):
+        """真正把核心载进进程（只在 ComfyUI 的 load_models_gpu 路径里被调）。"""
+        llama_core = _core_modules(self.repo_root)[0]
 
         # 图里指定了库目录就设进核心（部署包形态：库在包内 lib/，核心自己的探测指不准）
         lib = lib_dir()
@@ -253,6 +340,16 @@ class InprocCoreModel:
             llama_core.set_lib_dir(lib)
         self.handle = llama_core.core_open(self.gguf, self.mmproj, self.n_ctx, self.n_batch,
                                            so_path=_core_so())
+
+    def ensure_loaded(self):
+        if self.handle is not None:
+            return
+        import comfy.model_management
+
+        # 必须走它登记：进 current_loaded_models 后 free_memory() 才认得我们、才会调 detach。
+        comfy.model_management.load_models_gpu([self])
+        if self.handle is None:       # load_models_gpu 认为已载、没调 partially_load 的边角
+            self._core_open()
 
     def encode(self, prompt, image_paths):
         """跑一次编码并切行，回 `(hidden[1,N,n_embd], image_slots)`。
@@ -265,9 +362,7 @@ class InprocCoreModel:
         import torch
 
         self.ensure_loaded()
-        from tools.llama_gate import llama_core
-
-        _, kept_row_index, _ = _core_modules(self.repo_root)
+        llama_core, kept_row_index, _ = _core_modules(self.repo_root)
         out = llama_core.core_encode(self.handle, prompt, image_paths, self.n_ctx, self.n_batch)
         meta = json.loads(out["meta_json"])
         idx, slots = kept_row_index(meta["chunks"])
@@ -322,19 +417,31 @@ def _resize_and_encode_pixels(images, resolution, vae):
 
 
 def _images_to_pngs(images_vl, work_dir):
-    """把张量落成 8 位 PNG（核心按文件路径读图；PNG 无损，比 jpg 少一层变量）。"""
-    import numpy as np
+    """把张量落成 8 位 PNG（核心按文件路径读图；PNG 无损，比 jpg 少一层变量）。
+
+    每次落在一个新建的唯一子目录里（并发不撞名），用完由调用方删掉那个子目录。
+    """
+    import tempfile
+
     import torch
     from PIL import Image
 
     os.makedirs(work_dir, exist_ok=True)
+    run_dir = tempfile.mkdtemp(prefix="run-", dir=work_dir)
     paths = []
     for i, x in enumerate(images_vl):
         arr = (x[0].clamp(0, 1) * 255).round().to(torch.uint8).cpu().numpy()
-        p = os.path.join(work_dir, f"inproc{i + 1}.png")
+        p = os.path.join(run_dir, f"inproc{i + 1}.png")
         Image.fromarray(arr, "RGB").save(p)
         paths.append(p)
-    return paths
+    return paths, run_dir
+
+
+def _cleanup_run_dir(run_dir):
+    """删掉这一发的中转目录；核心已经读完了，留着只会在 /tmp 长垃圾。"""
+    import shutil
+
+    shutil.rmtree(run_dir, ignore_errors=True)
 
 
 def _build_conditioning(hidden, slots, cond_dtype, ref_latents, latent_wh):
@@ -366,13 +473,17 @@ def _schema():
         is_experimental=True,
         inputs=[
             io.String.Input("gguf", advanced=True, default="",
-                            tooltip="Qwen3-VL 的 gguf 路径；空 = 读环境变量 LLAMA_GATE_GGUF。"),
+                            tooltip="Qwen3-VL 的 gguf 路径。空 = 读 ComfyUI 进程的环境变量"
+                                    " LLAMA_GATE_GGUF（启动前 export）；都没有就报错，要人填。"),
             io.String.Input("mmproj", advanced=True, default="",
-                            tooltip="mmproj 路径；空 = 读环境变量 LLAMA_GATE_MMPROJ。"),
-            io.String.Input("repo_root", advanced=True, default="/home/denvor/work/qwen-image",
-                            tooltip="核心模块的出处，换机器改这一处。"),
-            io.String.Input("work_dir", advanced=True, default="/tmp/llama-cond",
-                            tooltip="中转 PNG 落这儿（核心按文件路径读图）。"),
+                            tooltip="mmproj 路径。空 = 读 ComfyUI 进程的环境变量 LLAMA_GATE_MMPROJ。"),
+            io.String.Input("repo_root", advanced=True, default="",
+                            tooltip="核心模块（tools/llama_gate）的包根；空 = 按节点位置自动找"
+                                    "（自包含包 = 节点所在目录，仓库直跑 = comfy_nodes 的上一级）。"
+                                    "装进 ComfyUI 后不需要填任何项目路径。"),
+            io.String.Input("work_dir", advanced=True, default="",
+                            tooltip="中转 PNG 落这儿（核心按文件路径读图）；"
+                                    "空 = 系统临时目录下的 llama-cond。"),
             io.String.Input("cond_path", advanced=True, default="",
                             tooltip="降级用：产物不在时改读这个外部算好的 .pt。"),
             io.String.Input("prompt", multiline=True, dynamic_prompts=True,
@@ -422,28 +533,40 @@ def _node_class():
             del negative_prompt  # cfg=1 时负向本来就不进采样器
             # 图里指定了核心/库就用它（部署包形态）；没指定则回自动探测（本机仓库形态）
             set_core_paths(core_so.strip(), lib_dir.strip())
+            # 同样两条：图里没填就自动定，图里不必带任何项目路径（换机器只拷目录）
+            root = (repo_root or "").strip() or _default_repo_root()
+            work = (work_dir or "").strip() or _default_work_dir()
             images_vl, ref_latents, latent_wh = _resize_and_encode_pixels(images, resolution, vae)
 
-            used = "inproc"
-            # gguf/mmproj 留空时从 /etc/llama-gate.env 回落（ComfyUI 进程里没有 LLAMA_GATE_*），
+            # 图里 gguf/mmproj 留空时看 ComfyUI 进程的环境变量；
             # 所以判断"能不能走进程内"要看回落后的值，不是图里那两个空串。
             gguf_path, mmproj_path = _default_model_paths()
-            if inproc_available() and (gguf or gguf_path):
-                _, _, media_prompt = _core_modules(repo_root)
+            gguf_eff = (gguf or "").strip() or gguf_path
+            mmproj_eff = (mmproj or "").strip() or mmproj_path
+            if inproc_available() and gguf_eff and mmproj_eff:
+                _, _, media_prompt = _core_modules(root)
                 from comfy.text_encoders.qwen_image21 import T2I_TEMPLATE
 
-                paths = _images_to_pngs(images_vl, work_dir)
-                # 句柄常驻：重载一次 1.33 秒（占 1K 编码的 24%），所以不每发放 ——
-                # 让 ComfyUI 的 free_memory() 在显存紧张时通过 model_unload 来放。
-                model = get_core_model(gguf or gguf_path, mmproj or mmproj_path, repo_root)
-                hidden, slots = model.encode(media_prompt(T2I_TEMPLATE, prompt, len(paths)), paths)
+                paths, run_dir = _images_to_pngs(images_vl, work)
+                try:
+                    # 句柄常驻：重载一次 1.33 秒（占 1K 编码的 24%），所以不每发放 ——
+                    # 让 ComfyUI 的 free_memory() 在显存紧张时通过 model_unload 来放。
+                    model = get_core_model(gguf_eff, mmproj_eff, root)
+                    hidden, slots = model.encode(media_prompt(T2I_TEMPLATE, prompt, len(paths)), paths)
+                finally:
+                    _cleanup_run_dir(run_dir)
             elif cond_path.strip():
-                used = "cond_path"
                 hidden, slots = _load_cond_pt(cond_path)
             else:
+                if not inproc_available():
+                    raise RuntimeError(
+                        f"进程内编码核心不在（{_core_so()}），也没填 cond_path。"
+                        f"跑 tools/llama_gate/build.sh 编出来，或者填 cond_path 走外部算好的那条路。"
+                    )
+                missing = " / ".join(n for n, v in (("gguf", gguf_eff), ("mmproj", mmproj_eff)) if not v)
                 raise RuntimeError(
-                    f"进程内编码核心不在（{_core_so()}），也没填 cond_path。"
-                    f"跑 tools/llama_gate/build.sh 编出来，或者填 cond_path 走外部算好的那条路。"
+                    f"{missing} 没配置：在节点上填 gguf 与 mmproj，"
+                    f"或在启动 ComfyUI 前设置环境变量 LLAMA_GATE_GGUF / LLAMA_GATE_MMPROJ。"
                 )
 
             positive, latent = _build_conditioning(hidden, slots, cond_dtype, ref_latents, latent_wh)

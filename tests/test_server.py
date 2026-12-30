@@ -603,6 +603,23 @@ def test_第三档把编码节点与两个路径递下去(make, tmp_path):
         assert seen["llama_repo_root"] == s.llama_repo_root and seen["llama_work_dir"] == s.llama_work_dir
 
 
+def test_第四档把编码节点递下去(make, tmp_path):
+    """界面上选第 4 档，必须真的把 encoder="inproc" 递到图里 —— 之前这里漏了，
+    选第 4 档实际跑的还是第 2 档（且日志/记录里看不出来）。
+    第 4 档不传 llama_repo_root / work_dir：路径由节点按自己的位置自动找，
+    传了反而是把应用那台机器上的项目路径塞进图里。"""
+    seen = {}
+
+    def comfy_fn(comfy_url, person, refs, prompt, timeout=300, size="1k", **kwargs):
+        seen.update(kwargs, url=comfy_url)
+        return ok_comfy_generation(comfy_url, person, refs, prompt, size=size)
+
+    client, _root = make(comfy_fn=comfy_fn, saved_prefs="comfyui_inproc")
+    assert client.post("/api/tryon", data=fields()).status_code == 200
+    assert seen["encoder"] == "inproc"
+    assert "llama_repo_root" not in seen and "llama_work_dir" not in seen
+
+
 def test_第三档也不查额度并且记在记录里(make, tmp_path):
     """第 3 档烧的是本机 GPU，跟第 2 档一样不花 credit：去查接口额度会多一次 CLI 调用，还会让人以为在花钱。"""
     quota_calls = Counter(fake_quota)

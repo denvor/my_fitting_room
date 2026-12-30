@@ -265,11 +265,10 @@ cp -r qwen_inproc <ComfyUI>/custom_nodes/        # 2. 整个拷进去
 pm2 restart comfyui                              # 3. 重启
 ```
 
-## 图里三个路径都填这个目录
+## 图里的路径输入：全部留空即可
 
-节点装进 `custom_nodes/qwen_inproc/` 之后，它自己的相对路径就是包的根 ——
-**`repo_root` / `core_so` / `lib_dir` 三项都指向 `<ComfyUI>/custom_nodes/qwen_inproc`**。
-节点会自动按这个找，不用手填（留空即可）；要手填的话：
+节点按自己的位置（`custom_nodes/qwen_inproc/`）找 `tools/llama_gate`、核心 .so 与库；
+中转目录用系统临时目录。要覆盖时（比如核心/库放到别处）才手填：
 
 | 输入 | 填什么 |
 |---|---|
@@ -277,7 +276,9 @@ pm2 restart comfyui                              # 3. 重启
 | `core_so` | `<ComfyUI>/custom_nodes/qwen_inproc/tools/llama_gate/bin/llama-gate-core.so` |
 | `lib_dir` | `<ComfyUI>/custom_nodes/qwen_inproc/tools/llama_gate/lib` |
 
-`gguf` / `mmproj` 留空，走 `/etc/llama-gate.env`（与第 3 档服务同一个文件）。
+`gguf` / `mmproj` 在节点上填；留空时读 ComfyUI 进程的环境变量
+`LLAMA_GATE_GGUF` / `LLAMA_GATE_MMPROJ`（启动前 export）。**不读系统里的
+`/etc/llama-gate.env`** —— 那是第 3 档服务的配置文件，本节点与它解耦。
 
 ## 更新
 

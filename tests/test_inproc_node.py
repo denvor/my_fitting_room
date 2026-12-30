@@ -14,7 +14,14 @@
 4. **cfg 必须 1.0** —— 与 fork 节点同一个前提。
 """
 
+import os
+import shutil
+import tempfile
+from pathlib import Path
+
 import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 from comfy_nodes.qwen21_inproc_encode import InprocCoreModel, inproc_available
 
@@ -76,46 +83,29 @@ def test_cfg必须1_0写进了节点说明():
     assert "cfg" in src and "1.0" in src
 
 
-def test_模型路径默认读llama_gate_env(monkeypatch):
-    """ComfyUI 进程里没有 LLAMA_GATE_* 环境变量（那是 systemd 的 EnvironmentFile），
-    所以 gguf 留空时必须回落到 /etc/llama-gate.env —— 与服务版同一个来源，
-    否则图里填的路径和实际用的对不上，排查起来很痛苦。"""
-    import importlib
+def test_模型路径只认环境变量_不读系统里的服务配置(monkeypatch):
+    """节点是 ComfyUI 自定义节点，不是第 3 档那个 systemd 服务：
+    不读系统里的 llama-gate 服务配置，也不许有写死的 home 兜底。
+    图里 gguf/mmproj 留空时只从 ComfyUI 进程的环境变量取；都没有就返回空，由 execute 报人话。"""
+    import inspect
 
     import comfy_nodes.qwen21_inproc_encode as mod
 
-    monkeypatch.setattr(mod, "_ENV_FILE", "/tmp/fake-llama-gate.env")
-    with open("/tmp/fake-llama-gate.env", "w") as f:
-        f.write("LLAMA_GATE_GGUF=/models/a.gguf\nLLAMA_GATE_MMPROJ=/models/b.gguf\n")
+    src = inspect.getsource(mod)
+    assert "/etc/llama-gate.env" not in src
+    assert "/home/denvor" not in src
+
     for k in ("LLAMA_GATE_GGUF", "LLAMA_GATE_MMPROJ"):
         monkeypatch.delenv(k, raising=False)
+    assert mod._default_model_paths() == ("", "")
+
+    monkeypatch.setenv("LLAMA_GATE_GGUF", "/models/a.gguf")
+    monkeypatch.setenv("LLAMA_GATE_MMPROJ", "/models/b.gguf")
     assert mod._default_model_paths() == ("/models/a.gguf", "/models/b.gguf")
 
 
-def test_环境变量优先于env文件(monkeypatch):
-    """显式给的环境变量该压过文件 —— 换模型调试时靠它。"""
-    import comfy_nodes.qwen21_inproc_encode as mod
-
-    monkeypatch.setattr(mod, "_ENV_FILE", "/tmp/fake-llama-gate.env")
-    with open("/tmp/fake-llama-gate.env", "w") as f:
-        f.write("LLAMA_GATE_GGUF=/models/a.gguf\n")
-    monkeypatch.setenv("LLAMA_GATE_GGUF", "/other/c.gguf")
-    assert mod._default_model_paths()[0] == "/other/c.gguf"
-
-
-def test_env文件不在时回硬路径且不崩(monkeypatch):
-    """换机器没这个文件是常态，不能因此起不来。"""
-    import comfy_nodes.qwen21_inproc_encode as mod
-
-    monkeypatch.setattr(mod, "_ENV_FILE", "/tmp/肯定没有.env")
-    for k in ("LLAMA_GATE_GGUF", "LLAMA_GATE_MMPROJ"):
-        monkeypatch.delenv(k, raising=False)
-    gguf, mmproj = mod._default_model_paths()
-    assert gguf and mmproj and gguf.endswith(".gguf") and mmproj.endswith(".gguf")
-
-
 def test_走进程内档的条件看回落后的路径():
-    """图里 gguf/mmproj 是空串（默认），真路径来自 /etc/llama-gate.env。
+    """图里 gguf/mmproj 是空串（默认），真路径来自环境变量。
     判断"能不能走进程内"必须用回落后的值 —— 只看图里那两个空串会永远落到降级分支，
     而且报的是"核心不在"，完全指错方向（今天就是这么绕了一圈）。"""
     import inspect
@@ -124,7 +114,7 @@ def test_走进程内档的条件看回落后的路径():
 
     src = inspect.getsource(mod._node_class)
     assert "gguf_path, mmproj_path = _default_model_paths()" in src
-    assert "inproc_available() and (gguf or gguf_path)" in src
+    assert "inproc_available() and gguf_eff and mmproj_eff" in src
 
 
 def test_产物不在时降级到cond_path(monkeypatch, tmp_path):
@@ -140,11 +130,11 @@ def test_产物不在时降级到cond_path(monkeypatch, tmp_path):
 
 def test_核心可用但gguf全空时不算可用():
     """两个条件是 and：产物在、但模型路径一个都拿不到，仍该降级。
-    路径来源是 环境变量 > /etc/llama-gate.env > 硬路径（_default_model_paths）。"""
+    路径来源是 节点输入 > 环境变量（_default_model_paths）。"""
     import comfy_nodes.qwen21_inproc_encode as mod
 
     src = __import__("inspect").getsource(mod._node_class)
-    assert "inproc_available() and (gguf or gguf_path)" in src
+    assert "inproc_available() and gguf_eff and mmproj_eff" in src
 
 
 def test_句柄在进程内常驻_不是每发载放(monkeypatch):
@@ -260,3 +250,129 @@ def test_核心路径认识仓库直跑形态(tmp_path):
     core.write_bytes(b"x")
     with m.patch.object(mod, "__file__", str(repo / "comfy_nodes" / "qwen21_inproc_encode.py")):
         assert mod._find_core_so() == str(core)
+
+
+# --- 换机器只拷目录：节点不许再要图里填项目路径（2026-12-30） ---
+#
+# 之前 schema 里 repo_root 的默认值写死成 "/home/denvor/work/qwen-image"，部署包又把这个
+# 默认值原样带过去 —— 在本机"恰好能用"（项目目录就在那儿），换一台没有那个目录的机器直接
+# `No module named 'tools'`（ComfyUI 加载自定义节点不会把节点目录放进 sys.path，实测）。
+# 现在两个路径输入的默认值都是空，由节点按 `__file__` 自己推。
+
+def test_默认包根在仓库形态下是仓库根():
+    """仓库直跑：节点在 <repo>/comfy_nodes/，包根是它的上一级。"""
+    import comfy_nodes.qwen21_inproc_encode as mod
+
+    assert (Path(mod._default_repo_root()) / "tools" / "llama_gate").is_dir()
+
+
+def test_默认包根在自包含包形态下就是包目录(tmp_path):
+    """部署形态：节点在 custom_nodes/<包名>/__init__.py，tools/ 就在它隔壁。"""
+    import importlib.util
+
+    pkg = tmp_path / "qwen_inproc"
+    pkg.mkdir()
+    shutil.copy(REPO_ROOT / "comfy_nodes" / "qwen21_inproc_encode.py", pkg / "__init__.py")
+    shutil.copytree(REPO_ROOT / "tools" / "llama_gate", pkg / "tools" / "llama_gate",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    spec = importlib.util.spec_from_file_location("pkg_probe", pkg / "__init__.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert mod._default_repo_root() == str(pkg)
+
+
+def test_中转目录默认在系统临时目录下():
+    """跟项目、跟机器都对不上谁。"""
+    import comfy_nodes.qwen21_inproc_encode as mod
+
+    assert mod._default_work_dir() == os.path.join(tempfile.gettempdir(), "llama-cond")
+
+
+def test_图里那两个路径默认是空的():
+    """回归闸门：schema 的默认值里不许再出现谁的 home 路径（写死就等于换机器必挂）。"""
+    src = (REPO_ROOT / "comfy_nodes" / "qwen21_inproc_encode.py").read_text()
+    assert 'default="/home/' not in src
+    assert 'default="/tmp/llama-cond"' not in src
+
+
+def test_核心路径覆盖_空串要清掉上一次的():
+    """上一次图里带过 core_so / lib_dir，下一次图里留空必须回到自动探测。
+    不清的话旧的 lib 会粘在模块级 _OVERRIDE 里 —— "看着是空，实际在用旧路径"。"""
+    import comfy_nodes.qwen21_inproc_encode as mod
+
+    mod.reset_core_paths()
+    try:
+        mod.set_core_paths("/a/core.so", "/a/lib")
+        assert mod._core_so() == "/a/core.so"
+        mod.set_core_paths("", "")
+        assert "core_so" not in mod._OVERRIDE and "lib" not in mod._OVERRIDE
+    finally:
+        mod.reset_core_paths()
+
+
+def test_未载时model_size仍报总量_loaded_size报0():
+    """ComfyUI 拿 model_size 做显存预算、loaded_size 判断当前占用。
+    没载就把 model_size 报 0 的话，free_memory 会以为不用给这块留地方。"""
+    from comfy_nodes import qwen21_inproc_encode as mod
+
+    m = mod.InprocCoreModel("g", "m")
+    assert m.model_size() == mod.CORE_VRAM_BYTES
+    assert m.loaded_size() == 0
+
+
+def test_ensure_loaded必须经load_models_gpu登记(monkeypatch):
+    """只写了 model_unload 没用：不进 current_loaded_models，free_memory 永远看不见它。
+    所以 ensure_loaded 必须走 comfy.model_management.load_models_gpu([self])。"""
+    import sys
+    import types
+
+    import comfy_nodes.qwen21_inproc_encode as mod
+
+    calls = {}
+    fake_mm = types.ModuleType("comfy.model_management")
+
+    def load_models_gpu(models, **kwargs):
+        calls["models"] = list(models)
+        # 模拟 ComfyUI 的 model_load -> partially_load
+        calls["loaded"] = models[0].partially_load(None, 0, False)
+
+    fake_mm.load_models_gpu = load_models_gpu
+    fake_comfy = types.ModuleType("comfy")
+    fake_comfy.model_management = fake_mm
+    monkeypatch.setitem(sys.modules, "comfy", fake_comfy)
+    monkeypatch.setitem(sys.modules, "comfy.model_management", fake_mm)
+    monkeypatch.setattr(mod.InprocCoreModel, "_core_open",
+                        lambda self: setattr(self, "handle", object()))
+
+    m = mod.InprocCoreModel("g", "m")
+    m.ensure_loaded()
+    assert calls["models"] == [m]
+    assert m.handle is not None and calls["loaded"] == mod.CORE_VRAM_BYTES
+
+
+def test_detach放掉核心(monkeypatch):
+    """ComfyUI 的 free_memory 经 LoadedModel.model_unload 最后调到 detach；
+    它必须把核心关掉，否则登记了也放不掉。"""
+    import types
+
+    from comfy_nodes import qwen21_inproc_encode as mod
+
+    m = mod.InprocCoreModel("g", "m")
+    handle = object()
+    m.handle = handle
+    closed = []
+    fake_lc = types.SimpleNamespace(core_close=lambda h: closed.append(h))
+    monkeypatch.setattr(mod, "_core_modules", lambda root: (fake_lc, None, None))
+
+    assert m.detach() is m
+    assert m.handle is None and closed == [handle]
+
+
+def test_核心模块用私有包名加载_不占全局tools():
+    """加载走私有包名（_qwen_inproc_llama_gate），不走 sys.path 上的顶层 `tools` ——
+    别的自定义节点也可能有 tools 目录，撞名时导错模块不会报错、只会静默出错。"""
+    from comfy_nodes import qwen21_inproc_encode as mod
+
+    llama_core, _, _ = mod._core_modules("")
+    assert llama_core.__name__.startswith("_qwen_inproc_llama_gate.")

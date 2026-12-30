@@ -22,7 +22,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tools.llama_gate.gate_client import check_rows
+from .gate_client import check_rows
 
 DEFAULT_SO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "llama-gate-core.so")
 

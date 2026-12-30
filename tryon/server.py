@@ -377,16 +377,19 @@ def create_app(
 
             started = time.monotonic()
             local = is_local(prefs.source)
-            # 第 3 档与第 2 档走同一个 ComfyUI、同一张图，只差编码那颗节点 —— 所以只多传三个参数，
-            # 不复制一条派发链（复制的话将来改超时/改重试会只改一边）
-            llama_kwargs = (
-                {"encoder": "llama", "llama_repo_root": settings.llama_repo_root,
-                 "llama_work_dir": settings.llama_work_dir}
-                if prefs.source == LLAMA_SOURCE else {}
-            )
+            # 第 3/4 档与第 2 档走同一个 ComfyUI、同一张图，只差编码那颗节点 —— 所以只多传
+            # 几个参数，不复制一条派发链（复制的话将来改超时/改重试会只改一边）。
+            # 第 4 档的路径全由节点按自己的位置自动找（自包含部署包），这里只告诉它换哪颗节点。
+            if prefs.source == LLAMA_SOURCE:
+                encoder_kwargs = {"encoder": "llama", "llama_repo_root": settings.llama_repo_root,
+                                  "llama_work_dir": settings.llama_work_dir}
+            elif prefs.source == INPROC_SOURCE:
+                encoder_kwargs = {"encoder": "inproc"}
+            else:
+                encoder_kwargs = {}
             try:
                 g = (
-                    comfy_generate_fn(prefs.comfy_url, person, refs, prompt, size=prefs.size, **llama_kwargs)
+                    comfy_generate_fn(prefs.comfy_url, person, refs, prompt, size=prefs.size, **encoder_kwargs)
                     if local
                     # 档位并进 settings 再交给接口那条路：generate 的签名不动，请求体里的尺寸读 settings.size
                     else generate_fn(replace(settings, size=prefs.size), person, refs, prompt)

@@ -3,6 +3,7 @@ __pycache__/*
 CLAUDE.md
 .venv/*
 .env
+.env.mfr.denvor.com
 data/
 .superpowers/
 .playwright-mcp/

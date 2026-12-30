@@ -13,7 +13,7 @@ pre-norm 的理由、行算术的出处都和 §19/§24 一样，这儿不重讲
 import os
 from pathlib import Path
 
-from tools.llama_gate.keep_rows import kept_row_index
+from .keep_rows import kept_row_index
 
 DEFAULT_SOCK = "/run/llama-gate/gate.sock"
 GATE_TIMEOUT = 600   # 一次取数 ≈ 7 秒（§25 分段账），留一百倍余量给冷盘与别的进程抢 GPU
@@ -61,7 +61,7 @@ def run_gate(images: list[str], prompt: str, sock: str | None = None,
     """
     import socket
 
-    from tools.llama_gate.protocol import decode_response, encode_request
+    from .protocol import decode_response, encode_request
 
     sock = sock or os.environ.get("LLAMA_GATE_SOCK") or DEFAULT_SOCK
 
