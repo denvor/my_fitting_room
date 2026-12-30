@@ -885,3 +885,15 @@ def test_第四档异机时保存不探应用本机的核心(make, monkeypatch):
     client, _ = make(settings=s)
     r = client.post("/api/settings", json={"source": "comfyui_inproc", "comfy_url": COMFY_URL})
     assert r.status_code == 200 and r.get_json()["source"] == "comfyui_inproc"
+
+
+def test_首页与设置页脚本把第四档算作本地来源():
+    """第 4 档也是本机来源：不进前端的 LOCAL_SOURCES，页眉会显示"额度查不到"、
+    确认框会说"要扣额度"（2026-12-30 生产 Playwright 走查撞到的）。"""
+    root = Path(__file__).resolve().parent.parent / "static"
+    js = (root / "app.js").read_text()
+    sjs = (root / "settings.js").read_text()
+    assert 'const LOCAL_SOURCES = ["comfyui", "comfyui_llama", "comfyui_inproc"]' in js
+    assert '"comfyui_inproc-720p"' in js and "comfyui_inproc:" in js
+    assert 'comfyui_inproc: "本机 · llama.cpp 编码（进程内）"' in sjs
+    assert 's === "comfyui_inproc"' in sjs

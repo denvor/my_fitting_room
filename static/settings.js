@@ -23,10 +23,10 @@ function typedUrl() {
   return $("comfy-url").value.trim();
 }
 
-const SOURCE_NAME = { api: "token plan API", comfyui: "本机 ComfyUI", comfyui_llama: "本机 · llama.cpp 编码" };
+const SOURCE_NAME = { api: "token plan API", comfyui: "本机 ComfyUI", comfyui_llama: "本机 · llama.cpp 编码", comfyui_inproc: "本机 · llama.cpp 编码（进程内）" };
 // 第 3 档换的只是编码那颗节点，DiT/VAE 还在本机那台 ComfyUI 上 —— 所以"按住 2K""不花额度"这些
 // 都跟着本机那条走。后端同一份规则在 tryon/prefs.py 的 is_local()，两处必须一起改。
-const isLocal = (s) => s === "comfyui" || s === "comfyui_llama";
+const isLocal = (s) => s === "comfyui" || s === "comfyui_llama" || s === "comfyui_inproc";
 const SHORT = { saved: "已保存", pending: "地址没存", bad: "没存下来", fold: "已改回 1K" };
 
 // 状态在两处说：屏幕下沿那条常驻保存条说整句，顶栏那颗只说三个字的结论 ——
@@ -85,7 +85,7 @@ const API_ONLY = ["2k"];
 const BAND_LABEL = { "480p": "480p", "720p": "720p", "1k": "1K", "2k": "2K" };
 
 function applySourceLock() {
-  const api = !isLocal(chosenSource()); // 按住哪几档只看"是不是本机那两条"，第 3 档和第 2 档同进同出
+  const api = !isLocal(chosenSource()); // 按住哪几档只看"是不是本机那三条"，第 2/3/4 档同进同出
   const chosen = chosenSize();
   const blocked = api ? LOCAL_ONLY : API_ONLY; // 来源决定按住哪几档
   for (const value of [...LOCAL_ONLY, ...API_ONLY]) {

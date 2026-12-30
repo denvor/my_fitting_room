@@ -16,10 +16,19 @@ const ESTIMATE_MS = {
   "comfyui_llama-480p": 11800,
   "comfyui_llama-720p": 25400,
   "comfyui_llama-1k": 64500,
+  // 第 4 档（进程内编码）：与第 3 档逐位相同；本机 720p 24.3 秒、1K 62.8 秒实测
+  "comfyui_inproc-480p": 11200,
+  "comfyui_inproc-720p": 24300,
+  "comfyui_inproc-1k": 62800,
 };
-// 来源判定与后端 tryon/prefs.py 的 is_local() 同一件事：这两条都跑在本机、都不花额度。
-const LOCAL_SOURCES = ["comfyui", "comfyui_llama"];
+// 来源判定与后端 tryon/prefs.py 的 is_local() 同一件事：这几条都跑在本机、都不花额度。
+const LOCAL_SOURCES = ["comfyui", "comfyui_llama", "comfyui_inproc"];
 const isLocal = (s) => LOCAL_SOURCES.includes(s);
+const LOCAL_SOURCE_NAME = {
+  comfyui: "本机 ComfyUI",
+  comfyui_llama: "本机 ComfyUI · llama.cpp 编码",
+  comfyui_inproc: "本机 ComfyUI · llama.cpp 编码（进程内）",
+};
 const BANDS = ["480p", "720p", "1k", "2k"]; // 和后端 prefs.VALID_SIZES 同一套顺序
 const BAND_LABEL = { "480p": "480p", "720p": "720p", "1k": "1K", "2k": "2K" }; // 低档大写会变成 480P，那是型号写法不是这里要的
 // 单件那档的实测秒数，按来源分开。第 3 档那三格是 §25 同实例八腿**第二遍**的稳态数（11.8 / 25.4 / 64.5）；
@@ -28,6 +37,7 @@ const BAND_LABEL = { "480p": "480p", "720p": "720p", "1k": "1K", "2k": "2K" }; /
 const LOCAL_SECONDS = {
   comfyui: { "480p": 11, "720p": 29, "1k": 73, "2k": 302 },
   comfyui_llama: { "480p": 11.8, "720p": 25.4, "1k": 64.5 },
+  comfyui_inproc: { "480p": 11.2, "720p": 24.3, "1k": 62.8 },
 };
 // 这四格是**第一发**的价：同一张图同一句指令只换 seed 再点一次，编码被 ComfyUI 按内容
 // 缓存住，1K 只要 54 秒、2K 只要 208 秒。所以这些数是上界，确认框只会说多不会说少 —— 照上界来是对的，反过来会让人干等。
@@ -289,7 +299,8 @@ function usageLine(meta, elapsed) {
   const kind = meta.mode && meta.mode !== "single" ? MODES[meta.mode] : null; // 单件是默认，不必每行都写
   if (isLocal(meta.source)) {
     // 本地这条没有接口回传的那套档位字段，说清是谁出的、哪一档、多大、多久就够
-    const local = [meta.source === "comfyui_llama" ? "本地 ComfyUI · llama 编码" : "本地 ComfyUI"];
+    const local = [meta.source === "comfyui_llama" ? "本地 ComfyUI · llama 编码"
+      : meta.source === "comfyui_inproc" ? "本地 ComfyUI · llama 编码（进程内）" : "本地 ComfyUI"];
     if (meta.band) local.push(`${BAND_LABEL[meta.band] || meta.band} 档`); // 低档不能大写，那是 480P
     if (u.output_width && u.output_height) local.push(`输出 ${u.output_width}×${u.output_height}`);
     if (kind) local.splice(1, 0, kind);
@@ -354,7 +365,7 @@ function confirmStart() {
   const band = BAND_LABEL[genSize];
   if (isLocal(genSource)) {
     return confirm(
-      `开始试穿？\n\n${genSource === "comfyui_llama" ? "本机 ComfyUI · llama.cpp 编码" : "本机 ComfyUI"} 生成 · ${MODES[mode]} · ${band} 档 · 不花额度 · ${waitText()}。\n\n取消不动图片。`
+      `开始试穿？\n\n${LOCAL_SOURCE_NAME[genSource] || "本机 ComfyUI"} 生成 · ${MODES[mode]} · ${band} 档 · 不花额度 · ${waitText()}。\n\n取消不动图片。`
     );
   }
   const cost = quota
@@ -393,7 +404,7 @@ async function loadQuota() {
   const el = $("quota");
   try {
     const body = await (await fetch("api/quota")).json();
-    genSource = ["api", ...LOCAL_SOURCES].includes(body.source) ? body.source : "api"; // 认后端报的那三个，别把第 3 档折成 API
+    genSource = ["api", ...LOCAL_SOURCES].includes(body.source) ? body.source : "api"; // 认后端报的这三个本地来源，别把第 3/4 档折成 API
     genSize = BANDS.includes(body.size) ? body.size : "1k"; // 只认后端报的四档之一，其余一律当默认档
     // 后端的生成锁。这一条是给"连接被 nginx 掐断"那种情况兜底的：前端只知道请求失败了，
     // 服务端其实还在跑 —— 按钮得继续按住，过几秒再问一次，跑完顺手把图库刷出来（图本来就在库里）。
@@ -595,7 +606,7 @@ async function pickFromLibrary(item, btn) {
 // 页眉那一行：只有走本地时它带着秒数，而秒数现在要看分类
 function renderLocalLine() {
   if (!isLocal(genSource)) return;
-  $("quota").textContent = `${genSource === "comfyui_llama" ? "本机 ComfyUI · llama.cpp 编码" : "本机 ComfyUI"} · ${MODES[mode]} · ${BAND_LABEL[genSize]} 档 · 不花额度 · ${waitText()}`;
+  $("quota").textContent = `${LOCAL_SOURCE_NAME[genSource] || "本机 ComfyUI"} · ${MODES[mode]} · ${BAND_LABEL[genSize]} 档 · 不花额度 · ${waitText()}`;
 }
 
 function recordCell(rec) {
@@ -610,7 +621,7 @@ function recordCell(rec) {
   btn.dataset.caption = `${rec.meta.created_at} · ${usageLine(rec.meta, rec.meta.elapsed_s).join(" · ")}`;
   const badge = document.createElement("span");
   badge.className = "src-badge";
-  badge.textContent = isLocal(rec.meta.source) ? "本地" : "API"; // 两条本地来源共用一个角标：哪颗编码出的图写在标题那行里
+  badge.textContent = isLocal(rec.meta.source) ? "本地" : "API"; // 本地来源共用一个角标：哪颗编码出的图写在标题那行里
   badge.setAttribute("aria-hidden", "true"); // 来源在灯箱标题里也有一份，这里只是给眼睛看的
   btn.append(badge);
   const shown = [["person", "本人照片"], ["garment", slotCap(rec.meta.mode, 0)], ["result", "试穿成品"]];
